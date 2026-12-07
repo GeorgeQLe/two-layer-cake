@@ -30,7 +30,7 @@ describe('classifyError (Claude)', () => {
       429,
       { type: 'error', error: { type: 'rate_limit_error', message: 'rate limited' } },
       'rate limited',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_RATE_LIMITED');
@@ -42,7 +42,7 @@ describe('classifyError (Claude)', () => {
       401,
       { type: 'error', error: { type: 'authentication_error', message: 'invalid api key' } },
       'invalid api key',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_AUTH_ERROR');
@@ -54,7 +54,7 @@ describe('classifyError (Claude)', () => {
       400,
       { type: 'error', error: { type: 'invalid_request_error', message: 'bad request' } },
       'bad request',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_BAD_REQUEST');
@@ -66,7 +66,7 @@ describe('classifyError (Claude)', () => {
       500,
       { type: 'error', error: { type: 'api_error', message: 'internal error' } },
       'internal error',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_SERVER_ERROR');
@@ -78,7 +78,7 @@ describe('classifyError (Claude)', () => {
       502,
       { type: 'error', error: { type: 'api_error', message: 'bad gateway' } },
       'bad gateway',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_SERVER_ERROR');
@@ -90,7 +90,7 @@ describe('classifyError (Claude)', () => {
       403,
       { type: 'error', error: { type: 'permission_error', message: 'forbidden' } },
       'forbidden',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_UNKNOWN');

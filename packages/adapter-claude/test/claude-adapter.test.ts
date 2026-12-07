@@ -25,8 +25,9 @@ vi.mock('@anthropic-ai/sdk', async () => {
       countTokens: mockCountTokens,
     };
   }
-  // Copy static error classes from the real SDK onto the mock
-  Object.assign(MockAnthropic, actual.default);
+  // Inherit the real SDK's static error classes (since SDK 0.5x they live on the
+  // BaseAnthropic parent class, so Object.assign of own properties no longer finds them)
+  Object.setPrototypeOf(MockAnthropic, actual.default);
   return {
     ...actual,
     default: MockAnthropic,
@@ -366,7 +367,7 @@ describe('ClaudeAdapter', () => {
         401,
         { type: 'error', error: { type: 'authentication_error', message: 'bad key' } },
         'bad key',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(authError);
 
@@ -396,7 +397,7 @@ describe('ClaudeAdapter', () => {
         429,
         { type: 'error', error: { type: 'rate_limit_error', message: 'rate limited' } },
         'rate limited',
-        {},
+        new Headers(),
       );
 
       mockCreate.mockRejectedValueOnce(rateLimitError).mockResolvedValueOnce({
@@ -422,7 +423,7 @@ describe('ClaudeAdapter', () => {
         500,
         { type: 'error', error: { type: 'api_error', message: 'internal error' } },
         'internal error',
-        {},
+        new Headers(),
       );
 
       mockCreate.mockRejectedValueOnce(serverError).mockResolvedValueOnce({
@@ -469,7 +470,7 @@ describe('ClaudeAdapter', () => {
         400,
         { type: 'error', error: { type: 'invalid_request_error', message: 'bad' } },
         'bad',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(badReqError);
 
@@ -489,7 +490,7 @@ describe('ClaudeAdapter', () => {
         500,
         { type: 'error', error: { type: 'api_error', message: 'persistent failure' } },
         'persistent failure',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(serverError);
 
@@ -569,7 +570,7 @@ describe('ClaudeAdapter', () => {
         401,
         { type: 'error', error: { type: 'authentication_error', message: 'bad key' } },
         'bad key',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(authError);
 
