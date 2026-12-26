@@ -21,13 +21,7 @@ vi.mock('openai', async () => {
     chat = {
       completions: {
         create: mockCreate,
-      },
-    };
-    beta = {
-      chat: {
-        completions: {
-          parse: mockParse,
-        },
+        parse: mockParse,
       },
     };
   }
@@ -437,7 +431,7 @@ describe('OpenAIAdapter', () => {
         401,
         { error: { message: 'bad key', type: 'auth_error', code: null, param: null } },
         'bad key',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(authError);
 
@@ -467,7 +461,7 @@ describe('OpenAIAdapter', () => {
         429,
         { error: { message: 'rate limited', type: 'rate_limit_error', code: null, param: null } },
         'rate limited',
-        {},
+        new Headers(),
       );
 
       mockCreate.mockRejectedValueOnce(rateLimitError).mockResolvedValueOnce({
@@ -492,7 +486,7 @@ describe('OpenAIAdapter', () => {
         500,
         { error: { message: 'internal error', type: 'server_error', code: null, param: null } },
         'internal error',
-        {},
+        new Headers(),
       );
 
       mockCreate.mockRejectedValueOnce(serverError).mockResolvedValueOnce({
@@ -537,7 +531,7 @@ describe('OpenAIAdapter', () => {
         400,
         { error: { message: 'bad', type: 'invalid_request_error', code: null, param: null } },
         'bad',
-        {},
+        new Headers(),
       );
 
       const retryAdapter = new OpenAIAdapter({
@@ -557,7 +551,7 @@ describe('OpenAIAdapter', () => {
         500,
         { error: { message: 'persistent failure', type: 'server_error', code: null, param: null } },
         'persistent failure',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(serverError);
 
@@ -633,7 +627,7 @@ describe('OpenAIAdapter', () => {
         401,
         { error: { message: 'bad key', type: 'auth_error', code: null, param: null } },
         'bad key',
-        {},
+        new Headers(),
       );
       mockCreate.mockRejectedValue(authError);
 

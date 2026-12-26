@@ -75,7 +75,7 @@
     "src"
   ],
   "scripts": {
-    "build": "tsup && cp src/adapters/claude.d.ts.stub dist/adapters/claude.d.ts && cp src/adapters/claude.d.ts.stub dist/adapters/claude.d.cts && cp src/adapters/openai.d.ts.stub dist/adapters/openai.d.ts && cp src/adapters/openai.d.ts.stub dist/adapters/openai.d.cts",
+    "build": "tsup && node scripts/copy-adapter-types.mjs",
     "test": "vitest run",
     "lint": "eslint src/",
     "type-check": "tsc --noEmit",
