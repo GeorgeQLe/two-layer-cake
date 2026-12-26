@@ -12,6 +12,7 @@ import type {
 import { retry, LLMError } from 'two-layer-cake';
 import { classifyError, isRetryable } from './classify-error.js';
 import { createRequestSignal } from './create-signal.js';
+import { toStrictSchema } from './strict-schema.js';
 
 export interface OpenAIAdapterConfig {
   model: string;
@@ -206,6 +207,7 @@ export class OpenAIAdapter implements LLMAdapter {
     options?: CompletionOptions,
   ): Promise<TOutput> {
     const signal = createRequestSignal(options?.signal, this.timeout);
+    const strictSchema = toStrictSchema(schema as ZodType);
 
     this.logger.debug('OpenAIAdapter.completeStructured() called', { model: this.model });
 
@@ -219,7 +221,7 @@ export class OpenAIAdapter implements LLMAdapter {
               messages: toOpenAIMessages(messages),
               temperature: options?.temperature,
               stop: options?.stopSequences,
-              response_format: zodResponseFormat(schema as ZodType, 'structured_output'),
+              response_format: zodResponseFormat(strictSchema, 'structured_output'),
             },
             { signal },
           );
@@ -232,7 +234,7 @@ export class OpenAIAdapter implements LLMAdapter {
             if (!raw) {
               throw new Error('OpenAI did not return structured output');
             }
-            return schema.parse(JSON.parse(raw));
+            return strictSchema.parse(JSON.parse(raw)) as TOutput;
           }
 
           this.logger.debug('OpenAIAdapter.completeStructured() succeeded');
