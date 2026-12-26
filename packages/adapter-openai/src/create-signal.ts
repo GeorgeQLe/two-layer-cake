@@ -8,7 +8,7 @@ export function createRequestSignal(
 
   if (timeoutMs && timeoutMs > 0) {
     const timer = setTimeout(() => controller.abort(new Error('Request timed out')), timeoutMs);
-    if (typeof timer === 'object' && 'unref' in timer) timer.unref();
+    (timer as unknown as { unref?: () => void }).unref?.();
   }
 
   if (userSignal) {

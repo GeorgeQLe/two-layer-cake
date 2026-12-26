@@ -30,7 +30,7 @@ describe('classifyError (OpenAI)', () => {
       429,
       { error: { message: 'rate limited', type: 'rate_limit_error', code: null, param: null } },
       'rate limited',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_RATE_LIMITED');
@@ -42,7 +42,7 @@ describe('classifyError (OpenAI)', () => {
       401,
       { error: { message: 'invalid api key', type: 'auth_error', code: null, param: null } },
       'invalid api key',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_AUTH_ERROR');
@@ -54,7 +54,7 @@ describe('classifyError (OpenAI)', () => {
       400,
       { error: { message: 'bad request', type: 'invalid_request_error', code: null, param: null } },
       'bad request',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_BAD_REQUEST');
@@ -66,7 +66,7 @@ describe('classifyError (OpenAI)', () => {
       500,
       { error: { message: 'internal error', type: 'server_error', code: null, param: null } },
       'internal error',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_SERVER_ERROR');
@@ -78,7 +78,7 @@ describe('classifyError (OpenAI)', () => {
       502,
       { error: { message: 'bad gateway', type: 'server_error', code: null, param: null } },
       'bad gateway',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_SERVER_ERROR');
@@ -90,7 +90,7 @@ describe('classifyError (OpenAI)', () => {
       403,
       { error: { message: 'forbidden', type: 'permission_error', code: null, param: null } },
       'forbidden',
-      {},
+      new Headers(),
     );
     const detail = classifyError(error);
     expect(detail.code).toBe('LLM_UNKNOWN');
