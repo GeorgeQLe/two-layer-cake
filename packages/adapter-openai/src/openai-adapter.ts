@@ -212,7 +212,7 @@ export class OpenAIAdapter implements LLMAdapter {
     try {
       return await retry(
         async () => {
-          const response = await this.client.beta.chat.completions.parse(
+          const response = await this.client.chat.completions.parse(
             {
               model: this.model,
               max_tokens: options?.maxTokens ?? this.maxTokens,
