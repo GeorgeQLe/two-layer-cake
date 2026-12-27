@@ -182,6 +182,9 @@ export class Orchestrator {
       const status =
         aborted && !timedOut ? 'CANCELLED' : timedOut || failedCount > 0 ? 'FAILED' : 'COMPLETED';
 
+      // A terminal event closes the stream, so persist the outcome first.
+      await this.store.update(effectivePlan.id, { status, plan: effectivePlan });
+
       if (status === 'CANCELLED') {
         this.eventBus.emit('plan:cancelled', effectivePlan);
       } else if (timedOut) {
@@ -201,9 +204,6 @@ export class Orchestrator {
       } else {
         this.eventBus.emit('plan:completed', effectivePlan, aggregatedResult);
       }
-
-      // Update store
-      await this.store.update(effectivePlan.id, { status, plan: effectivePlan });
 
       return aggregatedResult;
     } catch (error) {
