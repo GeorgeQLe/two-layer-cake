@@ -222,7 +222,9 @@ for await (const event of orchestrator.stream('Analyze market trends')) {
 
 #### `cancel(planId)`
 
-Cancels a running plan. Abort signals propagate to all running agents and sub-plans.
+Cancels a running plan. Abort signals propagate to all running agents and sub-plans. `run()` resolves with the results so far, the bus emits `plan:cancelled`, and the stored task gets the status `CANCELLED`. The plan ID is available from the `plan:created` event.
+
+A plan that exceeds `limits.planTimeout` is stopped the same way, but reports `plan:failed` with the code `PLAN_TIMEOUT`.
 
 ### Hooks
 
@@ -318,14 +320,16 @@ const agent = defineAgent({
   execute: async (subtask, context) => {
     if (subtask.description.includes('complex')) {
       const subPlan = await context.createSubPlan!('Break down: ' + subtask.description);
-      // Sub-plan executes within the same token budget
+      // The sub-plan has now been executed, within the same token budget
+      const results = subPlan.subtasks.map((s) => s.result?.data);
+      return { status: 'success', data: results };
     }
     // ...
   },
 });
 ```
 
-Sub-plans share the parent's token budget and respect `maxPlanDepth` (default: 2).
+Sub-plans share the parent's token budget and stop with the parent's cancellation or timeout. `maxPlanDepth` (default: 2) limits how deeply they nest: the top-level plan has depth 0, its sub-plans depth 1. A failed subtask does not make `createSubPlan` throw; check `subtask.status`. Each running sub-plan has its own `maxConcurrency` limit.
 
 ## Events
 
