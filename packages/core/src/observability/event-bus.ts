@@ -1,7 +1,19 @@
-import type { OrchestratorEvents, StructuredEvent } from '../types/index.js';
+import type { OrchestratorEvents, StructuredEvent, Subtask } from '../types/index.js';
 
 type EventName = keyof OrchestratorEvents;
 type EventHandler = (...args: unknown[]) => void;
+
+const TERMINAL_EVENTS = new Set<string>(['plan:completed', 'plan:failed', 'plan:cancelled']);
+
+/** The subtask and agent an event is about, taken from its arguments. */
+function eventSubject(type: string, args: unknown[]): { subtaskId?: string; agentId?: string } {
+  if (type.startsWith('subtask:')) return { subtaskId: (args[0] as Subtask).id };
+  if (type === 'agent:progress') return { agentId: args[0] as string };
+  if (type.startsWith('agent:')) {
+    return { agentId: args[0] as string, subtaskId: args[1] as string };
+  }
+  return {};
+}
 
 export class EventBus {
   private listeners = new Map<string, Set<EventHandler>>();
@@ -25,6 +37,7 @@ export class EventBus {
       timestamp: new Date(),
       type,
       planId: this.planId,
+      ...eventSubject(type, args),
       data: args.length === 1 ? args[0] : args,
     };
 
@@ -52,6 +65,10 @@ export class EventBus {
     this.structuredListeners.delete(handler);
   }
 
+  /**
+   * Yields every event up to and including the one that ends the plan
+   * (`plan:completed`, `plan:failed` or `plan:cancelled`), then finishes.
+   */
   toAsyncIterable(options?: { maxQueueSize?: number }): AsyncIterable<StructuredEvent> {
     const maxQueueSize = options?.maxQueueSize ?? Infinity;
     const queue: StructuredEvent[] = [];
@@ -69,6 +86,7 @@ export class EventBus {
         }
         queue.push(event);
       }
+      if (TERMINAL_EVENTS.has(event.type)) cleanup();
     };
 
     this.onStructured(handler);
@@ -82,12 +100,6 @@ export class EventBus {
         r({ value: undefined as unknown as StructuredEvent, done: true });
       }
     };
-
-    // Listen for completion events
-    const completionHandler = () => cleanup();
-    this.on('plan:completed', completionHandler as OrchestratorEvents['plan:completed']);
-    this.on('plan:failed', completionHandler as OrchestratorEvents['plan:failed']);
-    this.on('plan:cancelled', completionHandler as OrchestratorEvents['plan:cancelled']);
 
     return {
       [Symbol.asyncIterator]() {

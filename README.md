@@ -217,12 +217,28 @@ for await (const event of orchestrator.stream('Analyze market trends')) {
     case 'subtask:completed':
       console.log('Subtask done:', event.subtaskId);
       break;
-    case 'agent:progress':
-      process.stdout.write(event.data);  // stream partial output
+    case 'agent:progress': {
+      const [agentId, progress] = event.data as [string, unknown];
+      console.log(agentId, progress);
       break;
+    }
+    case 'plan:completed': {
+      const [, result] = event.data as [Plan, AggregatedResult];
+      console.log(result.aggregatedOutput);
+      break;
+    }
+    case 'plan:failed': {
+      const [, error] = event.data as [Plan, ErrorDetail];
+      console.error(error.message);
+      break;
+    }
   }
 }
 ```
+
+The last event is `plan:completed`, `plan:failed` or `plan:cancelled`; the loop then ends. `event.data` is the event's argument, or an array when it has several (see [Events](#events)).
+
+An orchestrator has one event bus, so a stream also sees the events of other runs on the same orchestrator. Use one orchestrator per concurrent run.
 
 #### `cancel(planId)`
 

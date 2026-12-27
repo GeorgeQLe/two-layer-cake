@@ -110,10 +110,14 @@ export class Orchestrator {
       }, planTimeout);
     }
 
+    // Planning may fail before this run has an ID. Never reuse a previous run's ID.
+    this.eventBus.setPlanId('');
+    let currentPlan: Plan | undefined;
     let planId: string | undefined;
     try {
       // Step 1: Plan
       const plan = await this.planner.plan(objective);
+      currentPlan = plan;
       planId = plan.id;
       // Registered first, so that a plan:created listener can cancel the plan
       this.abortControllers.set(plan.id, abortController);
@@ -129,6 +133,7 @@ export class Orchestrator {
       const effectivePlan: Plan = { ...(hookPlan || plan), id: planId, depth: 0 };
       delete effectivePlan.parentPlanId;
 
+      currentPlan = effectivePlan;
       // Step 4: Re-validate DAG after hook modifications
       validateDAG(effectivePlan.subtasks);
 
@@ -184,6 +189,9 @@ export class Orchestrator {
       const status =
         aborted && !timedOut ? 'CANCELLED' : timedOut || failedCount > 0 ? 'FAILED' : 'COMPLETED';
 
+      // A terminal event closes the stream, so persist the outcome first.
+      await this.store.update(effectivePlan.id, { status, plan: effectivePlan });
+
       if (status === 'CANCELLED') {
         this.eventBus.emit('plan:cancelled', effectivePlan);
       } else if (timedOut) {
@@ -204,9 +212,6 @@ export class Orchestrator {
         this.eventBus.emit('plan:completed', effectivePlan, aggregatedResult);
       }
 
-      // Update store
-      await this.store.update(effectivePlan.id, { status, plan: effectivePlan });
-
       return aggregatedResult;
     } catch (error) {
       // Emit plan:failed
@@ -220,7 +225,7 @@ export class Orchestrator {
 
       this.eventBus.emit(
         'plan:failed',
-        { id: '', interpretation: '', subtasks: [], depth: 0 },
+        currentPlan ?? { id: '', interpretation: '', subtasks: [], depth: 0 },
         errorDetail,
       );
       throw error;
@@ -289,10 +294,11 @@ export class Orchestrator {
       maxQueueSize: options?.maxQueueSize,
     });
 
-    // Start run in background
-    this.run(objective).catch(() => {
-      // Error is emitted as event, consumed by iterable
-    });
+    // Start run in background. A failure arrives as a plan:failed event; closing
+    // the iterable afterwards makes sure that the consumer never waits forever.
+    void this.run(objective)
+      .catch(() => {})
+      .finally(() => iterable[Symbol.asyncIterator]().return?.());
 
     return iterable;
   }
