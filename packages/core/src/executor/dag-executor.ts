@@ -2,7 +2,6 @@ import type {
   Plan,
   Subtask,
   SubtaskResult,
-  ErrorDetail,
   LimitsConfig,
   PermissionsConfig,
   LLMAdapter,

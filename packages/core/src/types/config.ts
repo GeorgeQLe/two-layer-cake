@@ -1,6 +1,7 @@
 import type { LLMAdapter } from './llm.js';
 import type { HookMap } from './hooks.js';
-import type { RiskLevel } from './tool.js';
+import type { Task, TaskFilter } from './task.js';
+import type { RiskLevel, ToolDefinition } from './tool.js';
 import type { AgentDefinition } from './agent.js';
 
 export interface PlannerConfig {
@@ -33,18 +34,18 @@ export interface PermissionsConfig {
 }
 
 export interface PlanStoreAdapter {
-  save(task: import('./task.js').Task): Promise<void>;
-  load(taskId: string): Promise<import('./task.js').Task | null>;
-  update(taskId: string, changes: Partial<import('./task.js').Task>): Promise<void>;
+  save(task: Task): Promise<void>;
+  load(taskId: string): Promise<Task | null>;
+  update(taskId: string, changes: Partial<Task>): Promise<void>;
   delete(taskId: string): Promise<void>;
-  list(filter?: import('./task.js').TaskFilter): Promise<import('./task.js').Task[]>;
+  list(filter?: TaskFilter): Promise<Task[]>;
 }
 
 export interface OrchestratorConfig {
   planner: PlannerConfig;
   agents?: AgentDefinition[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tools?: import('./tool.js').ToolDefinition<any, any>[];
+  tools?: ToolDefinition<any, any>[];
   hooks?: HookMap;
   limits?: LimitsConfig;
   permissions?: PermissionsConfig;
