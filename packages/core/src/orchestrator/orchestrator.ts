@@ -129,7 +129,9 @@ export class Orchestrator {
 
       // Step 3: afterPlan hook
       const hookPlan = await this.hookRunner.run('afterPlan', plan);
-      const effectivePlan = hookPlan || plan;
+      // A hook can change the work, but the run owns the root identity and depth.
+      const effectivePlan: Plan = { ...(hookPlan || plan), id: planId, depth: 0 };
+      delete effectivePlan.parentPlanId;
 
       currentPlan = effectivePlan;
       // Step 4: Re-validate DAG after hook modifications
@@ -137,7 +139,7 @@ export class Orchestrator {
 
       // Step 5: Save task
       await this.store.save({
-        id: effectivePlan.id,
+        id: planId,
         objective,
         plan: effectivePlan,
         status: 'EXECUTING',
@@ -156,7 +158,7 @@ export class Orchestrator {
       // A cancel or timeout that arrives from here on no longer affects the run
       const aborted = abortController.signal.aborted;
       if (timeoutId) clearTimeout(timeoutId);
-      this.abortControllers.delete(plan.id);
+      this.abortControllers.delete(planId);
 
       // Step 7: Aggregate results
       const onPlanCompleteResult = await this.hookRunner.run(

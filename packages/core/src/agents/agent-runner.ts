@@ -37,6 +37,8 @@ export class AgentRunner {
     const { eventBus, budgetTracker, config } = this;
 
     eventBus.emit('agent:started', agent.name, subtask.id);
+    // A synchronous listener may cancel before the parent signal is linked.
+    signal.throwIfAborted();
 
     // Set up timeout
     const timeoutMs = config.subtaskTimeout;
@@ -54,6 +56,7 @@ export class AgentRunner {
     try {
       // Initialize agent if needed
       await agent.onInit?.();
+      abortController.signal.throwIfAborted();
 
       const llm = agent.llm ?? config.defaultLLM;
       const allowedTools = agent.tools ?? config.toolRegistry.names();
