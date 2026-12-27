@@ -608,6 +608,59 @@ describe('DAGExecutor', () => {
       expect(events).toContain('replan:triggered');
     });
 
+    it('does not change a cancelled plan when a pending replan resolves', async () => {
+      const controller = new AbortController();
+      let finish!: (plan: Plan) => void;
+      const replacement = new Promise<Plan>((resolve) => {
+        finish = resolve;
+      });
+      const plan = planOf(makeSubtask('a', 'worker'), makeSubtask('old', 'worker', ['a']));
+      const { done } = run(
+        plan,
+        () => ({ status: 'success', data: 'a', replanNeeded: true }),
+        {
+          signal: controller.signal,
+          replan: () => {
+            controller.abort();
+            return replacement;
+          },
+        },
+      );
+
+      await done;
+      expect(statuses(plan)).toEqual({ a: 'COMPLETED', old: 'SKIPPED' });
+      finish({ ...planOf(makeSubtask('new', 'worker')), interpretation: 'late' });
+      await sleep(0);
+      expect(plan.interpretation).toBe('outcomes');
+      expect(statuses(plan)).toEqual({ a: 'COMPLETED', old: 'SKIPPED' });
+    });
+
+    it('does not start an agent after a pending beforeAgentExecute hook is cancelled', async () => {
+      const controller = new AbortController();
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const hookRunner = new HookRunner({
+        beforeAgentExecute: async () => {
+          controller.abort();
+          await pending;
+        },
+      });
+      const plan = planOf(makeSubtask('a', 'worker'));
+      const ran: string[] = [];
+      const { done } = run(plan, (s) => ran.push(s.id), {
+        signal: controller.signal,
+        hookRunner,
+      });
+
+      await done;
+      finish();
+      await sleep(0);
+      expect(ran).toEqual([]);
+      expect(statuses(plan)).toEqual({ a: 'SKIPPED' });
+    });
+
     it('stops at once when cancelled and ignores agents that finish later', async () => {
       const controller = new AbortController();
       const llm = new MockLLMAdapter();

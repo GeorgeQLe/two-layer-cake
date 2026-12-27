@@ -76,6 +76,7 @@ export class DAGExecutor {
     try {
       while (!signal.aborted) {
         for (const subtask of this.getReadySubtasks()) {
+          if (signal.aborted) break;
           const dispatch: Promise<void> = this.dispatchSubtask(subtask).finally(() =>
             running.delete(dispatch),
           );
@@ -145,10 +146,12 @@ export class DAGExecutor {
 
     try {
       await this.pool.run(async () => {
+        if (signal.aborted) return;
         // beforeAgentExecute hook
         let effectiveSubtask = subtask;
         if (hookRunner.hasHook('beforeAgentExecute')) {
           const hookSubtask = await hookRunner.run('beforeAgentExecute', subtask, this.plan);
+          if (signal.aborted) return;
           if (hookSubtask === null) {
             // Hook signaled to skip
             subtask.status = 'SKIPPED';
@@ -244,6 +247,7 @@ export class DAGExecutor {
           }
         }
 
+        if (signal.aborted) return;
         // afterAgentExecute hook
         const hookResult = await hookRunner.run('afterAgentExecute', effectiveSubtask, result);
         const finalResult = hookResult || result;
@@ -269,12 +273,15 @@ export class DAGExecutor {
         }
 
         // Check if replan is needed
-        if (finalResult.replanNeeded && this.config.replan) {
+        if (!signal.aborted && finalResult.replanNeeded && this.config.replan) {
           const reason = `Agent ${agent.name} flagged result for re-planning`;
           this.replansInProgress++;
           try {
             eventBus.emit('replan:triggered', reason, this.plan);
-            this.mergePlan(await this.config.replan(this.plan, this.results, reason));
+            if (signal.aborted) return;
+            const replacement = await this.config.replan(this.plan, this.results, reason);
+            // Cancellation finalizes the plan even if the planner is still working.
+            if (!signal.aborted) this.mergePlan(replacement);
           } catch {
             // Replan failed, continue with current plan
           } finally {
