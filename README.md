@@ -183,11 +183,13 @@ const orchestrator = new Orchestrator({
     autoApprove: ['read-only'],
     requireConfirmation: ['write', 'execute', 'network'],
     onConfirmation: async (toolName, params) => {
-      return await promptUser(`Allow ${toolName}?`);
+      return await promptUser(`Allow ${toolName} with ${JSON.stringify(params)}?`);
     },
   },
 });
 ```
+
+`onConfirmation` receives the validated parameters of the call. A tool whose risk level is in `requireConfirmation` is denied if there is no `onConfirmation` handler. A risk level in neither list is allowed without confirmation.
 
 #### `run(objective)`
 

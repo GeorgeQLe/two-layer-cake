@@ -57,8 +57,6 @@ export function validateDAG(subtasks: Subtask[]): void {
 
 function findCycle(subtasks: Subtask[]): string[] {
   const WHITE = 0;
-  const GRAY = 1;
-  const BLACK = 2;
 
   const color = new Map<string, number>();
   const parent = new Map<string, string | null>();
