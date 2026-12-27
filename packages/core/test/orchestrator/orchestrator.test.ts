@@ -59,16 +59,12 @@ describe('Orchestrator', () => {
 
     const result = await orchestrator.run('Do something useful');
 
-    expect(result).toBeDefined();
-    expect(result.plan).toBeDefined();
     expect(result.plan.interpretation).toBe('Test plan interpretation');
-    expect(result.results).toBeInstanceOf(Map);
     expect(result.results.size).toBe(1);
     expect(result.totalDurationMs).toBeGreaterThanOrEqual(0);
     expect(result.totalTokensUsed).toBeGreaterThanOrEqual(0);
 
     const taskResult = result.results.get('task-1');
-    expect(taskResult).toBeDefined();
     expect(taskResult!.status).toBe('success');
     expect(taskResult!.data).toContain('completed');
   });
@@ -91,77 +87,6 @@ describe('Orchestrator', () => {
       expect.objectContaining({ objective: 'Test objective' }),
     );
     expect(afterPlanFn).toHaveBeenCalledOnce();
-  });
-
-  it('cancel aborts a running plan', async () => {
-    const llm = new MockLLMAdapter();
-    llm.structuredHandler = () => ({
-      interpretation: 'slow plan',
-      subtasks: [
-        {
-          id: 'slow-1',
-          description: 'Very slow task',
-          agentType: 'slow-worker',
-          dependsOn: [],
-          priority: 'medium' as const,
-        },
-      ],
-    });
-
-    const slowAgent = defineAgent({
-      name: 'slow-worker',
-      description: 'Slow',
-      capabilities: ['work'],
-      execute: async () => {
-        await new Promise((r) => setTimeout(r, 2000));
-        return { status: 'success' as const, data: 'done', metadata: { durationMs: 2000 } };
-      },
-    });
-
-    const orchestrator = new Orchestrator({
-      planner: { llm },
-      agents: [slowAgent],
-      permissions: { autoApprove: ['read-only', 'write', 'execute', 'network'] },
-      limits: { maxTokensPerPlan: 100_000 },
-    });
-
-    // Start the run and cancel shortly after
-    const runPromise = orchestrator.run('slow task');
-
-    // Wait a tick for planning to complete and plan ID to be set
-    await new Promise((r) => setTimeout(r, 50));
-
-    // Get plan ID from event bus or cancel via internal state
-    // Since we know the plan ID pattern, we cancel with a short delay
-    const eventBus = orchestrator.getEventBus();
-    let planId = '';
-    eventBus.on('plan:created', (plan: Plan) => {
-      planId = plan.id;
-    });
-
-    // Give time for the plan to be created and execution to start
-    await new Promise((r) => setTimeout(r, 100));
-
-    if (planId) {
-      orchestrator.cancel(planId);
-    }
-
-    // The run should eventually complete (either with results or error)
-    // We just verify it does not hang forever
-    await Promise.race([
-      runPromise.catch(() => null),
-      new Promise<null>((r) => setTimeout(() => r(null), 3000)),
-    ]);
-
-    // The test passes as long as it completes without hanging
-    expect(true).toBe(true);
-  });
-
-  it('getEventBus returns the event bus', () => {
-    const { orchestrator } = createOrchestrator();
-    const eventBus = orchestrator.getEventBus();
-    expect(eventBus).toBeDefined();
-    expect(typeof eventBus.on).toBe('function');
   });
 
   it('getToolRegistry returns the tool registry with built-in tools', () => {
@@ -362,8 +287,8 @@ describe('Orchestrator', () => {
     });
   });
 
-  describe('cancel (tightened)', () => {
-    it('cancel resolves the run and marks subtasks appropriately', async () => {
+  describe('cancel', () => {
+    it('aborts the running worker and skips its dependent task', async () => {
       const llm = new MockLLMAdapter();
       llm.structuredHandler = () => ({
         interpretation: 'cancel plan',
@@ -385,23 +310,23 @@ describe('Orchestrator', () => {
         ],
       });
 
+      const executed: string[] = [];
+      let started!: (signal: AbortSignal) => void;
+      const running = new Promise<AbortSignal>((resolve) => {
+        started = resolve;
+      });
       const cancelAgent = defineAgent({
         name: 'cancel-worker',
         description: 'Cancellable',
         capabilities: ['work'],
-        execute: async (_subtask, context) => {
-          await new Promise((resolve, reject) => {
-            const id = setTimeout(resolve, 2000);
-            context.abortSignal.addEventListener(
-              'abort',
-              () => {
-                clearTimeout(id);
-                reject(new Error('aborted'));
-              },
-              { once: true },
-            );
+        execute: async (subtask, { abortSignal }) => {
+          executed.push(subtask.id);
+          started(abortSignal);
+          return new Promise<never>((_, reject) => {
+            abortSignal.addEventListener('abort', () => reject(new Error('aborted')), {
+              once: true,
+            });
           });
-          return { status: 'success' as const, data: 'done', metadata: { durationMs: 0 } };
         },
       });
 
@@ -419,18 +344,13 @@ describe('Orchestrator', () => {
 
       const runPromise = orchestrator.run('cancel test');
 
-      // Wait for plan to be created and execution to start
-      await new Promise((r) => setTimeout(r, 100));
-      expect(capturedPlanId).not.toBe('');
+      const signal = await running;
       orchestrator.cancel(capturedPlanId);
+      expect(signal.aborted).toBe(true);
 
-      // Should resolve within 1s (not hang for 2s)
-      const result = await Promise.race([
-        runPromise.catch((e: Error) => e),
-        new Promise<string>((r) => setTimeout(() => r('timeout'), 1500)),
-      ]);
-
-      expect(result).not.toBe('timeout');
+      const result = await runPromise;
+      expect(executed).toEqual(['c1']);
+      expect(result.plan.subtasks.find((task) => task.id === 'c2')?.status).toBe('SKIPPED');
     });
   });
 
@@ -481,59 +401,33 @@ describe('Orchestrator', () => {
   });
 
   describe('createSubPlan / maxPlanDepth', () => {
-    it('throws when maxPlanDepth is exceeded', async () => {
+    it.each([0, 1])('enforces the depth limit from a plan at depth %i', async (depth) => {
       const llm = new MockLLMAdapter();
-      llm.structuredHandler = () => ({
-        interpretation: 'depth plan',
-        subtasks: [
-          {
-            id: 'd1',
-            description: 'Work',
-            agentType: 'depth-worker',
-            dependsOn: [],
-            priority: 'medium',
-          },
-        ],
-      });
-
-      let subPlanError: Error | null = null;
+      llm.structuredHandler = makePlanOutput;
+      let subPlan: Promise<Plan> | undefined;
       const worker = defineAgent({
-        name: 'depth-worker',
+        name: 'test-worker',
         description: 'Worker',
         capabilities: ['work'],
         execute: async (_subtask, context) => {
-          if (context.createSubPlan) {
-            try {
-              await context.createSubPlan('sub-objective');
-            } catch (e) {
-              subPlanError = e as Error;
-            }
-          }
+          subPlan = context.createSubPlan?.('sub-objective');
+          await subPlan;
           return { status: 'success' as const, data: null, metadata: { durationMs: 0 } };
         },
       });
-
       const orchestrator = new Orchestrator({
         planner: { llm },
         agents: [worker],
-        permissions: { autoApprove: ['read-only', 'write', 'execute', 'network'] },
-        limits: { maxTokensPerPlan: 100_000 },
+        hooks: { afterPlan: (plan) => ({ ...plan, depth }) },
         maxPlanDepth: 1,
       });
 
-      await orchestrator.run('depth test');
-
-      // The plan has depth 0, maxPlanDepth is 1, so createSubPlan should throw since 0 >= 1
-      // Actually: the check is `if (effectivePlan.depth >= maxDepth)` where maxDepth = maxPlanDepth ?? 2
-      // depth=0, maxDepth=1 → 0 >= 1 is false, so it won't throw at depth 0
-      // We need depth >= maxPlanDepth to trigger. Since plan always starts at depth 0,
-      // set maxPlanDepth: 0 to trigger it. But the schema requires positive int.
-      // With maxPlanDepth: 1 and depth 0: 0 < 1, so sub-plan would be created if planner succeeds.
-      // The planner is mocked to return the same plan, so it should work.
-      // Let's just verify that createSubPlan was available and callable.
-      // Actually for this test to work with maxPlanDepth=1, we'd need a recursive sub-plan at depth 1.
-      // Let's just check it doesn't throw at depth 0.
-      expect(subPlanError).toBeNull();
+      const { plan } = await orchestrator.run('depth test');
+      if (depth === 0) {
+        await expect(subPlan).resolves.toMatchObject({ depth: 1, parentPlanId: plan.id });
+      } else {
+        await expect(subPlan).rejects.toThrow('Max plan depth (1) exceeded');
+      }
     });
   });
 });
