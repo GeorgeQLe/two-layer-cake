@@ -263,18 +263,19 @@ describe('httpFetchTool', () => {
       expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
     });
 
-    it('forwards parent abort signal to fetch', async () => {
+    it('skips address lookup when the parent already cancelled', async () => {
       const controller = new AbortController();
-      controller.abort(); // pre-abort
-
-      mockFetch.mockRejectedValue(new DOMException('Aborted', 'AbortError'));
+      controller.abort();
+      lookup.mockClear();
 
       await expect(
         httpFetchTool.execute(
           { url: 'https://api.example.com/', method: 'GET', timeout: 5000 },
           makeContext(controller.signal),
         ),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
     });
 
     it('cleans up abort listener after completion', async () => {
@@ -359,6 +360,44 @@ describe('httpFetchTool', () => {
         expect(mockFetch).not.toHaveBeenCalled();
       },
     );
+
+    it('stops waiting for a pending lookup when the parent cancels', async () => {
+      const controller = new AbortController();
+      let finish!: (rows: Array<{ address: string }>) => void;
+      lookup.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const request = httpFetchTool.execute(
+        { url: 'https://api.example.com/', method: 'GET', timeout: 5000 },
+        makeContext(controller.signal),
+      );
+      controller.abort();
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+      finish([{ address: '93.184.215.14' }]);
+      await Promise.resolve();
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('includes a stalled lookup after a redirect in the request timeout', async () => {
+      vi.useFakeTimers();
+      try {
+        mockFetch.mockResolvedValueOnce(redirect(302, 'https://other.example/'));
+        lookup.mockResolvedValueOnce([{ address: '93.184.215.14' }]);
+        lookup.mockImplementationOnce(() => new Promise<never>(() => {}));
+        const result = get('https://api.example.com/', { timeout: 25 }).then(
+          () => 'success',
+          (error: Error) => error.name,
+        );
+
+        await vi.advanceTimersByTimeAsync(25);
+        expect(await Promise.race([result, Promise.resolve('pending')])).toBe('AbortError');
+        expect(mockFetch).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('checks the target of every redirect', async () => {
       mockFetch.mockResolvedValueOnce(redirect(302, 'http://intranet.example/'));

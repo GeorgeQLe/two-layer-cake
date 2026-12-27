@@ -5,6 +5,22 @@ import { assertPublicUrl } from './public-address.js';
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+// The system resolver does not take an AbortSignal. Stop waiting when the
+// request ends and discard a late result without starting the HTTP request.
+async function checkAddress(url: URL, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([assertPublicUrl(url), aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Follows redirects one at a time, because every hop has to pass the same
  * address check as the first URL. Otherwise as fetch does it: the method becomes
@@ -18,7 +34,7 @@ async function fetchPublicUrl(
   let url = new URL(urlString);
 
   for (let redirects = 0; ; redirects++) {
-    await assertPublicUrl(url);
+    await checkAddress(url, init.signal);
     init.signal.throwIfAborted();
 
     const response = await fetch(redirects === 0 ? urlString : url.href, {
