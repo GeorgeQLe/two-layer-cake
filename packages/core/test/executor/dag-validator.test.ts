@@ -20,20 +20,12 @@ describe('validateDAG', () => {
   });
 
   it('accepts a valid linear chain (a -> b -> c)', () => {
-    const subtasks = [
-      makeSubtask('a'),
-      makeSubtask('b', ['a']),
-      makeSubtask('c', ['b']),
-    ];
+    const subtasks = [makeSubtask('a'), makeSubtask('b', ['a']), makeSubtask('c', ['b'])];
     expect(() => validateDAG(subtasks)).not.toThrow();
   });
 
   it('accepts parallel tasks with no dependencies', () => {
-    const subtasks = [
-      makeSubtask('a'),
-      makeSubtask('b'),
-      makeSubtask('c'),
-    ];
+    const subtasks = [makeSubtask('a'), makeSubtask('b'), makeSubtask('c')];
     expect(() => validateDAG(subtasks)).not.toThrow();
   });
 
@@ -48,19 +40,12 @@ describe('validateDAG', () => {
   });
 
   it('throws DAGCycleError for a simple cycle (a -> b -> a)', () => {
-    const subtasks = [
-      makeSubtask('a', ['b']),
-      makeSubtask('b', ['a']),
-    ];
+    const subtasks = [makeSubtask('a', ['b']), makeSubtask('b', ['a'])];
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 
   it('throws DAGCycleError for a three-node cycle', () => {
-    const subtasks = [
-      makeSubtask('a', ['c']),
-      makeSubtask('b', ['a']),
-      makeSubtask('c', ['b']),
-    ];
+    const subtasks = [makeSubtask('a', ['c']), makeSubtask('b', ['a']), makeSubtask('c', ['b'])];
     try {
       validateDAG(subtasks);
       expect.unreachable('should have thrown');
@@ -71,9 +56,7 @@ describe('validateDAG', () => {
   });
 
   it('throws DAGCycleError for a self-referencing task', () => {
-    const subtasks = [
-      makeSubtask('a', ['a']),
-    ];
+    const subtasks = [makeSubtask('a', ['a'])];
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 

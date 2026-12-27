@@ -518,13 +518,22 @@ describe('DAGExecutor', () => {
 
     it('records a returned failed result as a failure', async () => {
       const plan = planOf(makeSubtask('a', 'worker'), makeSubtask('b', 'worker', ['a']));
-      const error = { code: 'NO_DATA', message: 'nothing found', retryable: false, source: 'agent' };
+      const error = {
+        code: 'NO_DATA',
+        message: 'nothing found',
+        retryable: false,
+        source: 'agent',
+      };
       const events: string[] = [];
       const eventBus = new EventBus();
       eventBus.onStructured((e) => events.push(e.type));
-      const results = await run(plan, () => ({ status: 'failed', data: 'partial notes', errors: [error] }), {
-        eventBus,
-      }).done;
+      const results = await run(
+        plan,
+        () => ({ status: 'failed', data: 'partial notes', errors: [error] }),
+        {
+          eventBus,
+        },
+      ).done;
 
       expect(statuses(plan)).toEqual({ a: 'FAILED', b: 'SKIPPED' });
       expect(plan.subtasks[0]!.error).toEqual(error);
