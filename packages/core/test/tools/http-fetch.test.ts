@@ -1,6 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { httpFetchTool } from '../../src/tools/built-in/http-fetch.js';
 
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock('node:dns/promises', () => ({ lookup }));
+
+/** Addresses each host name resolves to; any other name resolves to a public one. */
+const hosts: Record<string, string[]> = {
+  'intranet.example': ['10.1.2.3'],
+  'mixed.example': ['93.184.215.14', '::ffff:127.0.0.1'],
+};
+beforeEach(() => {
+  lookup.mockImplementation(async (name: string) =>
+    (hosts[name] ?? ['93.184.215.14']).map((address) => ({ address })),
+  );
+});
+
 function makeContext(signal?: AbortSignal) {
   return {
     abortSignal: signal ?? new AbortController().signal,
@@ -296,6 +310,98 @@ describe('httpFetchTool', () => {
       ).rejects.toThrow('Blocked private IP');
 
       expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('address check', () => {
+    let mockFetch: ReturnType<typeof vi.fn>;
+    const get = (url: string, extra?: object) =>
+      httpFetchTool.execute({ url, method: 'GET', timeout: 5000, ...extra }, makeContext());
+    const redirect = (status: number, location: string) =>
+      new Response(null, { status, headers: { location } });
+
+    beforeEach(() => {
+      mockFetch = vi.fn().mockImplementation(async () => new Response('ok'));
+      vi.stubGlobal('fetch', mockFetch);
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it.each([
+      'http://127.0.0.2/',
+      'http://127.1/',
+      'http://2130706433/',
+      'http://100.64.0.1/',
+      'http://224.0.0.1/',
+      'http://255.255.255.255/',
+      'http://[::1]/',
+      'http://[::]/',
+      'http://[::ffff:127.0.0.1]/',
+      'http://[::ffff:10.0.0.1]/',
+      'http://[64:ff9b::a00:1]/',
+      'http://[fd00::1]/',
+      'http://[fe80::1]/',
+      'http://localhost./',
+      'http://app.localhost/',
+    ])('rejects %s', async (url) => {
+      await expect(get(url)).rejects.toThrow('Blocked');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each(['http://172.32.0.1/', 'http://[2606:4700::1111]/', 'https://fd.example/'])(
+      'allows %s',
+      async (url) => {
+        expect((await get(url)).status).toBe(200);
+      },
+    );
+
+    it.each(['http://intranet.example/', 'http://mixed.example/'])(
+      'rejects %s, which resolves to a private address',
+      async (url) => {
+        await expect(get(url)).rejects.toThrow('resolves to an address on a private network');
+        expect(mockFetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it('checks the target of every redirect', async () => {
+      mockFetch.mockResolvedValueOnce(redirect(302, 'http://intranet.example/'));
+      await expect(get('https://api.example.com/')).rejects.toThrow('Blocked hostname');
+      expect(mockFetch).toHaveBeenCalledOnce();
+    });
+
+    it('follows a relative redirect and keeps the headers on the same origin', async () => {
+      mockFetch.mockResolvedValueOnce(redirect(301, '/moved'));
+      const result = await get('https://api.example.com/old', { headers: { Authorization: 'x' } });
+      expect(result.data).toBe('ok');
+      expect(mockFetch.mock.calls[1]).toEqual([
+        'https://api.example.com/moved',
+        expect.objectContaining({ headers: { Authorization: 'x' } }),
+      ]);
+    });
+
+    it('turns a redirected POST into a GET and drops credentials for another origin', async () => {
+      mockFetch.mockResolvedValueOnce(redirect(303, 'https://other.example/'));
+      await get('https://api.example.com/', {
+        method: 'POST',
+        body: '{}',
+        headers: { Authorization: 'x', 'Content-Type': 'application/json', Accept: '*/*' },
+      });
+      expect(mockFetch.mock.calls[1]![1]).toMatchObject({ method: 'GET', headers: { Accept: '*/*' } });
+      expect(mockFetch.mock.calls[1]![1].body).toBeUndefined();
+      expect(mockFetch.mock.calls[1]![1].headers).toEqual({ Accept: '*/*' });
+    });
+
+    it('keeps the method and body for a 307 redirect', async () => {
+      mockFetch.mockResolvedValueOnce(redirect(307, '/again'));
+      await get('https://api.example.com/', { method: 'POST', body: '{}' });
+      expect(mockFetch.mock.calls[1]![1]).toMatchObject({ method: 'POST', body: '{}' });
+    });
+
+    it('gives up after five redirects', async () => {
+      mockFetch.mockImplementation(async () => redirect(302, '/loop'));
+      await expect(get('https://api.example.com/')).rejects.toThrow('Too many redirects');
+      expect(mockFetch).toHaveBeenCalledTimes(6);
     });
   });
 });
