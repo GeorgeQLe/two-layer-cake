@@ -63,6 +63,64 @@ describe('sub-plans', () => {
     expect(refusals).toEqual(['Max plan depth (2) exceeded']);
   });
 
+  it('preserves ancestry when a hook returns a child with a different depth', async () => {
+    let changed = false;
+    const { orchestrator, subPlans, refusals } = nested({
+      maxPlanDepth: 1,
+      hooks: {
+        afterPlan: (plan) => {
+          if (plan.depth === 1 && !changed) {
+            changed = true;
+            return { ...plan, parentPlanId: 'other', depth: 0 };
+          }
+          return plan;
+        },
+      },
+    });
+
+    const result = await orchestrator.run('nest');
+
+    expect(changed).toBe(true);
+    expect(subPlans).toHaveLength(1);
+    expect(subPlans[0]).toMatchObject({ depth: 1, parentPlanId: result.plan.id });
+    expect(refusals).toEqual(['Max plan depth (1) exceeded']);
+  });
+
+  it('returns the executed replacement tasks when a child replans', async () => {
+    const llm = new MockLLMAdapter();
+    const task = (id: string, dependsOn: string[] = []) => ({
+      id,
+      description: id,
+      agentType: 'worker',
+      dependsOn,
+      priority: 'medium',
+    });
+    const plans = [
+      [task('parent')],
+      [task('scout'), task('discarded', ['scout'])],
+      [task('replacement', ['scout'])],
+    ];
+    llm.structuredHandler = () => ({ interpretation: 'plan', subtasks: plans.shift() });
+    let child: Plan | undefined;
+    const worker = defineAgent({
+      name: 'worker',
+      description: 'Worker',
+      capabilities: ['work'],
+      execute: async ({ id }, context) => {
+        if (id === 'parent') child = await context.createSubPlan!('child');
+        return { status: 'success' as const, data: id, replanNeeded: id === 'scout' };
+      },
+    });
+    const orchestrator = new Orchestrator({ planner: { llm }, agents: [worker] });
+
+    await orchestrator.run('top');
+
+    expect(child?.subtasks).toMatchObject([
+      { id: 'scout', status: 'COMPLETED', result: { data: 'scout' } },
+      { id: 'replacement', status: 'COMPLETED', result: { data: 'replacement' } },
+    ]);
+  });
+
   it("counts sub-plan tokens against the parent's budget", async () => {
     const { orchestrator, subPlans } = nested({
       maxPlanDepth: 1,
@@ -107,11 +165,13 @@ describe('cancellation and timeout outcome', () => {
       })),
     });
     const started: string[] = [];
+    const signals: AbortSignal[] = [];
     const agent = defineAgent({
       name: 'slow',
       description: 'Slow',
       capabilities: ['work'],
-      execute: async (subtask) => {
+      execute: async (subtask, context) => {
+        signals.push(context.abortSignal);
         started.push(subtask.id);
         await new Promise((r) => setTimeout(r, 300));
         return { status: 'success' as const, data: subtask.id };
@@ -124,11 +184,11 @@ describe('cancellation and timeout outcome', () => {
     bus.on('plan:completed', () => outcomes.push('completed'));
     bus.on('plan:cancelled', () => outcomes.push('cancelled'));
     bus.on('plan:failed', (_plan, error) => outcomes.push(error.code));
-    return { orchestrator, bus, store, outcomes, started };
+    return { orchestrator, bus, store, outcomes, started, signals };
   }
 
   it('reports a cancelled plan as cancelled', async () => {
-    const { orchestrator, bus, store, outcomes, started } = slow();
+    const { orchestrator, bus, store, outcomes, started, signals } = slow();
     bus.on('subtask:started', () => {
       setTimeout(() => orchestrator.cancel(planId), 10);
     });
@@ -136,9 +196,11 @@ describe('cancellation and timeout outcome', () => {
     bus.on('plan:created', (plan) => {
       planId = plan.id;
     });
-    await orchestrator.run('x');
+    const result = await orchestrator.run('x');
     expect(outcomes).toEqual(['cancelled']);
     expect(started).toEqual(['a']);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(result.plan.subtasks.find((task) => task.id === 'b')?.status).toBe('SKIPPED');
     expect((await store.load(planId))!.status).toBe('CANCELLED');
   });
 

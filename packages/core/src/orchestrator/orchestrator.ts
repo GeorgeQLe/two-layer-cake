@@ -234,6 +234,7 @@ export class Orchestrator {
     budgetTracker: TokenBudgetTracker,
     signal: AbortSignal,
   ): Promise<AggregatedResult['results']> {
+    const parent = { id: plan.id, depth: plan.depth };
     return new DAGExecutor({
       plan,
       agentRegistry: this.agentRegistry,
@@ -247,7 +248,7 @@ export class Orchestrator {
       permissions: this.config.permissions ?? {},
       maxConcurrency: this.config.maxConcurrency ?? 5,
       createSubPlan: (subObjective, agentSignal) =>
-        this.runSubPlan(plan, subObjective, budgetTracker, agentSignal ?? signal),
+        this.runSubPlan(parent, subObjective, budgetTracker, agentSignal ?? signal),
       replan: async (p, r, trigger) => this.planner.replan(p, r, trigger, objective),
       signal,
     }).execute();
@@ -255,7 +256,7 @@ export class Orchestrator {
 
   /** Plans and executes a nested objective; each subtask of the returned plan has its result. */
   private async runSubPlan(
-    parent: Plan,
+    parent: Pick<Plan, 'id' | 'depth'>,
     objective: string,
     budgetTracker: TokenBudgetTracker,
     signal: AbortSignal,
@@ -265,9 +266,15 @@ export class Orchestrator {
       throw new Error(`Max plan depth (${maxDepth}) exceeded`);
     }
 
-    const planned = await this.planner.plan(objective, parent.id, parent.depth + 1);
+    signal.throwIfAborted();
+    const depth = parent.depth + 1;
+    const planned = await this.planner.plan(objective, parent.id, depth);
+    signal.throwIfAborted();
     validateDAG(planned.subtasks);
-    const subPlan = (await this.hookRunner.run('afterPlan', planned)) || planned;
+    const replacement = await this.hookRunner.run('afterPlan', planned);
+    signal.throwIfAborted();
+    // The hook can replace the work, but the execution tree determines its depth.
+    const subPlan = { ...(replacement || planned), parentPlanId: parent.id, depth };
     validateDAG(subPlan.subtasks);
 
     // The sub-plan uses the parent's own tracker, so both draw on one budget
