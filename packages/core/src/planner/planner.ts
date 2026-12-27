@@ -10,7 +10,6 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import type { HookRunner } from '../hooks/hook-runner.js';
 import { PromptBuilder } from './prompt-builder.js';
 import { PlanSchema, type PlanSchemaOutput } from './plan-schema.js';
-import { PlanValidationError } from '../errors/sdk-errors.js';
 
 let planIdCounter = 0;
 

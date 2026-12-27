@@ -13,34 +13,25 @@ export interface ErrorContext {
   retryCount: number;
 }
 
+// A hook may observe without returning a replacement value.
+type HookResult<T, NoOverride = void> = T | null | NoOverride | Promise<T | null | NoOverride>;
+
 export interface HookMap {
-  beforePlan?: (
-    context: BeforePlanContext,
-  ) => Promise<BeforePlanContext | null | void> | BeforePlanContext | null | void;
+  beforePlan?: (context: BeforePlanContext) => HookResult<BeforePlanContext>;
 
-  afterPlan?: (plan: Plan) => Promise<Plan | null | void> | Plan | null | void;
+  afterPlan?: (plan: Plan) => HookResult<Plan>;
 
-  beforeAgentExecute?: (
-    subtask: Subtask,
-    plan: Plan,
-  ) => Promise<Subtask | null | void> | Subtask | null | void;
+  beforeAgentExecute?: (subtask: Subtask, plan: Plan) => HookResult<Subtask>;
 
   afterAgentExecute?: (
     subtask: Subtask,
     result: SubtaskResult<unknown>,
-  ) =>
-    | Promise<SubtaskResult<unknown> | null | void>
-    | SubtaskResult<unknown>
-    | null
-    | void;
+  ) => HookResult<SubtaskResult<unknown>>;
 
-  onError?: (
-    error: ErrorDetail,
-    context: ErrorContext,
-  ) => Promise<ErrorStrategy | null | void> | ErrorStrategy | null | void;
+  onError?: (error: ErrorDetail, context: ErrorContext) => HookResult<ErrorStrategy>;
 
   onPlanComplete?: (
     plan: Plan,
     results: Map<string, SubtaskResult<unknown>>,
-  ) => Promise<AggregatedResult | null | void> | AggregatedResult | null | void;
+  ) => HookResult<AggregatedResult>;
 }

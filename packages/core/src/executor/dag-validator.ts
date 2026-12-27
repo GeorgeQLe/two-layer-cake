@@ -1,13 +1,26 @@
 import type { Subtask } from '../types/index.js';
-import { DAGCycleError } from '../errors/sdk-errors.js';
+import { DAGCycleError, PlanValidationError } from '../errors/sdk-errors.js';
 
 export function validateDAG(subtasks: Subtask[]): void {
   const adjacency = new Map<string, string[]>();
   const ids = new Set<string>();
 
+  const problems: string[] = [];
+
   for (const subtask of subtasks) {
+    if (ids.has(subtask.id)) problems.push(`duplicate subtask id "${subtask.id}"`);
     ids.add(subtask.id);
     adjacency.set(subtask.id, subtask.dependsOn);
+  }
+
+  for (const subtask of subtasks) {
+    for (const dep of subtask.dependsOn) {
+      if (!ids.has(dep)) problems.push(`subtask "${subtask.id}" depends on unknown "${dep}"`);
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new PlanValidationError(problems);
   }
 
   // Kahn's algorithm for topological sort / cycle detection
@@ -57,8 +70,6 @@ export function validateDAG(subtasks: Subtask[]): void {
 
 function findCycle(subtasks: Subtask[]): string[] {
   const WHITE = 0;
-  const GRAY = 1;
-  const BLACK = 2;
 
   const color = new Map<string, number>();
   const parent = new Map<string, string | null>();

@@ -24,7 +24,7 @@ export class ScopedToolRegistry implements ScopedToolAccess {
     const validated = tool.parameters.parse(params);
 
     // Check permissions
-    await this.checkPermission(tool);
+    await this.checkPermission(tool, validated);
 
     const result = await tool.execute(validated, this.context);
     return result as T;
@@ -38,15 +38,18 @@ export class ScopedToolRegistry implements ScopedToolAccess {
     return this.allowedTools.includes(toolName) && this.registry.has(toolName);
   }
 
-  private async checkPermission(tool: ToolDefinition): Promise<void> {
+  private async checkPermission(tool: ToolDefinition, params: unknown): Promise<void> {
     const { autoApprove = [], requireConfirmation = [], onConfirmation } = this.permissions;
 
     if (autoApprove.includes(tool.riskLevel as RiskLevel)) {
       return;
     }
 
-    if (requireConfirmation.includes(tool.riskLevel as RiskLevel) && onConfirmation) {
-      const approved = await onConfirmation(tool.name, {}, {
+    if (requireConfirmation.includes(tool.riskLevel as RiskLevel)) {
+      if (!onConfirmation) {
+        throw new ToolConfirmationDeniedError(tool.name, 'no onConfirmation handler is configured');
+      }
+      const approved = await onConfirmation(tool.name, params, {
         riskLevel: tool.riskLevel as RiskLevel,
       });
       if (!approved) {
