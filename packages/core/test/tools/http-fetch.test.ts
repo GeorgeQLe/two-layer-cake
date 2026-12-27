@@ -127,15 +127,13 @@ describe('httpFetchTool', () => {
 
     describe('allowed URLs', () => {
       it('allows https://api.example.com (does not throw SSRF error)', async () => {
-        const mockFetch = vi
-          .fn()
-          .mockResolvedValue(
-            new Response('ok', {
-              status: 200,
-              statusText: 'OK',
-              headers: { 'content-type': 'text/plain' },
-            }),
-          );
+        const mockFetch = vi.fn().mockResolvedValue(
+          new Response('ok', {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'text/plain' },
+          }),
+        );
         vi.stubGlobal('fetch', mockFetch);
 
         const result = await httpFetchTool.execute(
@@ -148,15 +146,13 @@ describe('httpFetchTool', () => {
       });
 
       it('allows public IP 8.8.8.8', async () => {
-        const mockFetch = vi
-          .fn()
-          .mockResolvedValue(
-            new Response('ok', {
-              status: 200,
-              statusText: 'OK',
-              headers: { 'content-type': 'text/plain' },
-            }),
-          );
+        const mockFetch = vi.fn().mockResolvedValue(
+          new Response('ok', {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'text/plain' },
+          }),
+        );
         vi.stubGlobal('fetch', mockFetch);
 
         const result = await httpFetchTool.execute(
@@ -387,7 +383,10 @@ describe('httpFetchTool', () => {
         body: '{}',
         headers: { Authorization: 'x', 'Content-Type': 'application/json', Accept: '*/*' },
       });
-      expect(mockFetch.mock.calls[1]![1]).toMatchObject({ method: 'GET', headers: { Accept: '*/*' } });
+      expect(mockFetch.mock.calls[1]![1]).toMatchObject({
+        method: 'GET',
+        headers: { Accept: '*/*' },
+      });
       expect(mockFetch.mock.calls[1]![1].body).toBeUndefined();
       expect(mockFetch.mock.calls[1]![1].headers).toEqual({ Accept: '*/*' });
     });

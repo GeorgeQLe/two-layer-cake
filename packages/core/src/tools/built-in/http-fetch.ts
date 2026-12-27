@@ -75,7 +75,7 @@ export const httpFetchTool = defineTool({
   parameters: HttpFetchParams,
   execute: async (params, context) => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), params.timeout);
+    const timeout = setTimeout(() => controller.abort(), params.timeout ?? 30000);
 
     // Link parent abort signal
     const onParentAbort = () => controller.abort();
@@ -84,7 +84,7 @@ export const httpFetchTool = defineTool({
 
     try {
       const response = await fetchPublicUrl(params.url, {
-        method: params.method,
+        method: params.method ?? 'GET',
         headers: params.headers,
         body: params.body,
         signal: controller.signal,
