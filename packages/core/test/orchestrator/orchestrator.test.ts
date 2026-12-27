@@ -385,11 +385,15 @@ describe('Orchestrator', () => {
         }
       }
       expect(terminal.map((event) => event.type)).toEqual(['plan:failed']);
+      expect(terminal[0]!.planId).not.toBe('');
+      expect((terminal[0]!.data as [Plan, ErrorDetail])[0].id).toBe(terminal[0]!.planId);
       expect((terminal[0]!.data as [Plan, ErrorDetail])[1].message).toBe('store unavailable');
     });
 
     it('ends with plan:failed when planning fails', async () => {
       const { orchestrator, llm } = createOrchestrator();
+      const previous = await orchestrator.run('previous successful run');
+      expect(previous.plan.id).not.toBe('');
       llm.structuredHandler = () => {
         throw new Error('planner exploded');
       };
@@ -400,6 +404,8 @@ describe('Orchestrator', () => {
       }
 
       expect(events.map((e) => e.type)).toEqual(['plan:failed']);
+      expect(events[0]!.planId).toBe('');
+      expect((events[0]!.data as [Plan, ErrorDetail])[0].id).toBe('');
       expect((events[0]!.data as [Plan, ErrorDetail])[1].message).toBe('planner exploded');
     });
   });

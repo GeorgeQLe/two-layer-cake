@@ -110,10 +110,14 @@ export class Orchestrator {
       }, planTimeout);
     }
 
+    // Planning may fail before this run has an ID. Never reuse a previous run's ID.
+    this.eventBus.setPlanId('');
+    let currentPlan: Plan | undefined;
     let planId: string | undefined;
     try {
       // Step 1: Plan
       const plan = await this.planner.plan(objective);
+      currentPlan = plan;
       planId = plan.id;
       // Registered first, so that a plan:created listener can cancel the plan
       this.abortControllers.set(plan.id, abortController);
@@ -127,6 +131,7 @@ export class Orchestrator {
       const hookPlan = await this.hookRunner.run('afterPlan', plan);
       const effectivePlan = hookPlan || plan;
 
+      currentPlan = effectivePlan;
       // Step 4: Re-validate DAG after hook modifications
       validateDAG(effectivePlan.subtasks);
 
@@ -218,7 +223,7 @@ export class Orchestrator {
 
       this.eventBus.emit(
         'plan:failed',
-        { id: '', interpretation: '', subtasks: [], depth: 0 },
+        currentPlan ?? { id: '', interpretation: '', subtasks: [], depth: 0 },
         errorDetail,
       );
       throw error;
