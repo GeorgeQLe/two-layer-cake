@@ -91,10 +91,10 @@ export class ToolAccessDeniedError extends SDKError {
 export class ToolConfirmationDeniedError extends SDKError {
   readonly toolName: string;
 
-  constructor(toolName: string) {
+  constructor(toolName: string, reason?: string) {
     super({
       code: 'TOOL_CONFIRMATION_DENIED',
-      message: `Confirmation denied for tool "${toolName}"`,
+      message: `Confirmation denied for tool "${toolName}"${reason ? `: ${reason}` : ''}`,
       retryable: false,
       source: 'system',
     });
