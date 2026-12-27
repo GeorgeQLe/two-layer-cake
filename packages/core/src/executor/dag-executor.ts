@@ -11,6 +11,7 @@ import type { AgentRegistry } from '../agents/agent-registry.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import type { HookRunner } from '../hooks/hook-runner.js';
 import type { ErrorHandler } from '../errors/error-handler.js';
+import { sleep } from '../errors/retry.js';
 import type { EventBus } from '../observability/event-bus.js';
 import type { TokenBudgetTracker } from '../llm/token-budget.js';
 import { ConcurrencyPool } from './concurrency-pool.js';
@@ -138,7 +139,7 @@ export class DAGExecutor {
         }
 
         // Resolve agent
-        const agent = this.config.agentRegistry.resolve(effectiveSubtask.agentType);
+        let agent = this.config.agentRegistry.resolve(effectiveSubtask.agentType);
         if (!agent) {
           throw new Error(`Unknown agent type: ${effectiveSubtask.agentType}`);
         }
@@ -182,7 +183,7 @@ export class DAGExecutor {
             if (strategy.strategy === 'retry' && retryCount < maxRetries) {
               retryCount++;
               if (strategy.delay) {
-                await new Promise((r) => setTimeout(r, strategy.delay));
+                await sleep(strategy.delay, signal);
               }
               continue;
             }
@@ -206,7 +207,16 @@ export class DAGExecutor {
               return;
             }
 
-            // reassign or other: treat as failure
+            if (strategy.strategy === 'reassign' && strategy.reassignTo && retryCount < maxRetries) {
+              const replacement = this.config.agentRegistry.resolve(strategy.reassignTo);
+              if (replacement) {
+                retryCount++;
+                agent = replacement;
+                continue;
+              }
+            }
+
+            // Out of attempts, or no such agent to reassign to: treat as failure
             subtask.status = 'FAILED';
             subtask.error = errorDetail;
             eventBus.emit('subtask:failed', subtask, errorDetail);
