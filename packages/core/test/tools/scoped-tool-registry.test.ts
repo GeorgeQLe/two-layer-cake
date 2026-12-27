@@ -73,6 +73,18 @@ describe('ScopedToolRegistry', () => {
     const result = await scoped.invoke<string>('write-file', { path: 'f', content: 'c' });
     expect(result).toBe('wrote f');
     expect(onConfirmation).toHaveBeenCalledOnce();
+    expect(onConfirmation).toHaveBeenCalledWith(
+      'write-file',
+      { path: 'f', content: 'c' },
+      { riskLevel: 'write' },
+    );
+  });
+
+  it('requireConfirmation without a handler denies the tool', async () => {
+    const scoped = setup({ permissions: { requireConfirmation: ['write'] } });
+    const call = scoped.invoke('write-file', { path: 'f', content: 'c' });
+    await expect(call).rejects.toThrow(ToolConfirmationDeniedError);
+    await expect(call).rejects.toThrow('no onConfirmation handler is configured');
   });
 
   it('requireConfirmation denied throws ToolConfirmationDeniedError', async () => {
