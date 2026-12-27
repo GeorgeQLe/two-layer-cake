@@ -195,6 +195,10 @@ describe('cancellation and timeout outcome', () => {
     });
     const started: string[] = [];
     const signals: AbortSignal[] = [];
+    let entered!: () => void;
+    const running = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const agent = defineAgent({
       name: 'slow',
       description: 'Slow',
@@ -203,6 +207,7 @@ describe('cancellation and timeout outcome', () => {
       execute: async (subtask, context) => {
         signals.push(context.abortSignal);
         started.push(subtask.id);
+        entered();
         await new Promise((r) => setTimeout(r, 300));
         return { status: 'success' as const, data: subtask.id };
       },
@@ -214,19 +219,19 @@ describe('cancellation and timeout outcome', () => {
     bus.on('plan:completed', () => outcomes.push('completed'));
     bus.on('plan:cancelled', () => outcomes.push('cancelled'));
     bus.on('plan:failed', (_plan, error) => outcomes.push(error.code));
-    return { orchestrator, bus, store, outcomes, started, signals };
+    return { orchestrator, bus, store, outcomes, started, signals, running };
   }
 
   it('reports a cancelled plan as cancelled', async () => {
-    const { orchestrator, bus, store, outcomes, started, signals } = slow();
-    bus.on('subtask:started', () => {
-      setTimeout(() => orchestrator.cancel(planId), 10);
-    });
+    const { orchestrator, bus, store, outcomes, started, signals, running } = slow();
     let planId = '';
     bus.on('plan:created', (plan) => {
       planId = plan.id;
     });
-    const result = await orchestrator.run('x');
+    const done = orchestrator.run('x');
+    await running;
+    orchestrator.cancel(planId);
+    const result = await done;
     expect(outcomes).toEqual(['cancelled']);
     expect(started).toEqual(['a']);
     expect(signals[0]?.aborted).toBe(true);
