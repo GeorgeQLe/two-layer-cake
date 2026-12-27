@@ -15,9 +15,11 @@ describe('sub-plans', () => {
     let level = 0;
     llm.structuredHandler = () => ({
       interpretation: 'nested',
-      subtasks: [{ id: `level-${level++}`, description: 'Work', agentType: 'nester' }].map(
-        (s) => ({ ...s, dependsOn: [], priority: 'medium' }),
-      ),
+      subtasks: [{ id: `level-${level++}`, description: 'Work', agentType: 'nester' }].map((s) => ({
+        ...s,
+        dependsOn: [],
+        priority: 'medium',
+      })),
     });
     const subPlans: Plan[] = [];
     const refusals: string[] = [];
