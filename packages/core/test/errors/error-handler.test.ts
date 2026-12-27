@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { ErrorHandler } from '../../src/errors/error-handler.js';
 import { HookRunner } from '../../src/hooks/hook-runner.js';
 import { MockLLMAdapter } from '../helpers/mock-llm.js';
@@ -43,7 +43,12 @@ describe('ErrorHandler', () => {
     const llm = new MockLLMAdapter();
     const handler = new ErrorHandler({ hookRunner, llm });
 
-    const result = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 0);
+    const result = await handler.handle(
+      makeError({ retryable: true }),
+      makePlan(),
+      makeSubtask(),
+      0,
+    );
     expect(result.strategy).toBe('skip');
     expect(result.reason).toBe('hook decided');
     // LLM should NOT have been called
@@ -55,13 +60,11 @@ describe('ErrorHandler', () => {
     const llm = new MockLLMAdapter();
     const handler = new ErrorHandler({ hookRunner, llm, maxRetries: 3, baseDelayMs: 100 });
 
-    const retryFn = vi.fn();
     const result = await handler.handle(
       makeError({ retryable: true }),
       makePlan(),
       makeSubtask(),
       0,
-      retryFn,
     );
 
     expect(result.strategy).toBe('retry');
@@ -73,11 +76,10 @@ describe('ErrorHandler', () => {
     const llm = new MockLLMAdapter();
     const handler = new ErrorHandler({ hookRunner, llm, maxRetries: 3, baseDelayMs: 100 });
 
-    const retryFn = vi.fn();
-    const r1 = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 1, retryFn);
+    const r1 = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 1);
     expect(r1.delay).toBe(200); // 100 * 2^1
 
-    const r2 = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 2, retryFn);
+    const r2 = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 2);
     expect(r2.delay).toBe(400); // 100 * 2^2
   });
 
@@ -98,7 +100,6 @@ describe('ErrorHandler', () => {
       makePlan(),
       makeSubtask(),
       3,
-      vi.fn(),
     );
 
     expect(result.strategy).toBe('skip');
@@ -106,7 +107,7 @@ describe('ErrorHandler', () => {
     expect(llm.calls).toHaveLength(1);
   });
 
-  it('escalates non-retryable errors to LLM', async () => {
+  it('rejects planner reassignment without an agent target', async () => {
     const hookRunner = new HookRunner({});
     const llm = new MockLLMAdapter();
     llm.completeHandler = () => ({
@@ -116,9 +117,16 @@ describe('ErrorHandler', () => {
     });
 
     const handler = new ErrorHandler({ hookRunner, llm });
-    const result = await handler.handle(makeError({ retryable: false }), makePlan(), makeSubtask(), 0);
+    const result = await handler.handle(
+      makeError({ retryable: false }),
+      makePlan(),
+      makeSubtask(),
+      0,
+    );
 
-    expect(result.strategy).toBe('reassign');
+    expect(result.strategy).toBe('fail');
+    expect(result.reason).toContain('Unrecoverable');
+    expect(JSON.stringify(llm.calls[0])).not.toContain('reassign');
     expect(llm.calls).toHaveLength(1);
   });
 
@@ -141,7 +149,9 @@ describe('ErrorHandler', () => {
   it('defaults to fail when LLM itself throws', async () => {
     const hookRunner = new HookRunner({});
     const llm = new MockLLMAdapter();
-    llm.completeHandler = () => { throw new Error('LLM down'); };
+    llm.completeHandler = () => {
+      throw new Error('LLM down');
+    };
 
     const handler = new ErrorHandler({ hookRunner, llm });
     const result = await handler.handle(makeError(), makePlan(), makeSubtask(), 0);

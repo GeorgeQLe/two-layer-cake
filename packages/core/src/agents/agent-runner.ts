@@ -22,7 +22,7 @@ export interface AgentRunnerConfig {
   budgetTracker: TokenBudgetTracker;
   permissions: PermissionsConfig;
   subtaskTimeout?: number;
-  createSubPlan?: (objective: string) => Promise<Plan>;
+  createSubPlan?: (objective: string, signal?: AbortSignal) => Promise<Plan>;
 }
 
 export class AgentRunner {
@@ -79,7 +79,10 @@ export class AgentRunner {
         emitEvent: (type: string, data: unknown) => {
           eventBus.emit('agent:progress', agent.name, { type, data });
         },
-        createSubPlan: config.createSubPlan,
+        // The agent's own signal also ends its sub-plans when the subtask times out
+        createSubPlan:
+          config.createSubPlan &&
+          ((objective) => config.createSubPlan!(objective, abortController.signal)),
       };
 
       // Execute the agent

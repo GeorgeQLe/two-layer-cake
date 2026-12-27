@@ -522,7 +522,8 @@ describe('Orchestrator', () => {
         ],
       });
 
-      let subPlanError: Error | null = null;
+      const depths: number[] = [];
+      const errors: unknown[] = [];
       const worker = defineAgent({
         name: 'depth-worker',
         description: 'Worker',
@@ -530,9 +531,10 @@ describe('Orchestrator', () => {
         execute: async (_subtask, context) => {
           if (context.createSubPlan) {
             try {
-              await context.createSubPlan('sub-objective');
+              const child = await context.createSubPlan('sub-objective');
+              depths.push(child.depth);
             } catch (e) {
-              subPlanError = e as Error;
+              errors.push(e);
             }
           }
           return { status: 'success' as const, data: null, metadata: { durationMs: 0 } };
@@ -549,17 +551,9 @@ describe('Orchestrator', () => {
 
       await orchestrator.run('depth test');
 
-      // The plan has depth 0, maxPlanDepth is 1, so createSubPlan should throw since 0 >= 1
-      // Actually: the check is `if (effectivePlan.depth >= maxDepth)` where maxDepth = maxPlanDepth ?? 2
-      // depth=0, maxDepth=1 → 0 >= 1 is false, so it won't throw at depth 0
-      // We need depth >= maxPlanDepth to trigger. Since plan always starts at depth 0,
-      // set maxPlanDepth: 0 to trigger it. But the schema requires positive int.
-      // With maxPlanDepth: 1 and depth 0: 0 < 1, so sub-plan would be created if planner succeeds.
-      // The planner is mocked to return the same plan, so it should work.
-      // Let's just verify that createSubPlan was available and callable.
-      // Actually for this test to work with maxPlanDepth=1, we'd need a recursive sub-plan at depth 1.
-      // Let's just check it doesn't throw at depth 0.
-      expect(subPlanError).toBeNull();
+      // The root can create one child. That child cannot create another.
+      expect(depths).toEqual([1]);
+      expect(errors).toEqual([new Error('Max plan depth (1) exceeded')]);
     });
   });
 });

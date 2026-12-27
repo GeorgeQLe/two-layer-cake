@@ -15,6 +15,10 @@ export interface AgentContext {
   abortSignal: AbortSignal;
   logger: Logger;
   emitEvent: (type: string, data: unknown) => void;
+  /**
+   * Plans the objective, executes the resulting sub-plan, and resolves when it
+   * has finished. Each subtask in the returned plan has its `status` and `result`.
+   */
   createSubPlan?: (objective: string) => Promise<Plan>;
 }
 

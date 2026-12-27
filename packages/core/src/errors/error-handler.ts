@@ -13,7 +13,7 @@ export interface ErrorHandlerConfig {
 }
 
 const LLMErrorStrategySchema = z.object({
-  strategy: z.enum(['retry', 'reassign', 'skip', 'fail']),
+  strategy: z.enum(['retry', 'skip', 'fail']),
   reason: z.string().optional(),
 });
 
@@ -37,8 +37,8 @@ export class ErrorHandler {
     plan: Plan,
     subtask: Subtask | undefined,
     retryCount: number,
-    retryFn?: () => Promise<unknown>,
-  ): Promise<ErrorStrategy> {
+    automaticRetries = retryCount,
+  ): Promise<ErrorStrategy & { automatic?: boolean }> {
     // Step 1: Check onError hook for override
     const hookResult = await this.hookRunner.run('onError', error, {
       plan,
@@ -47,14 +47,15 @@ export class ErrorHandler {
     });
 
     if (hookResult) {
-      return hookResult;
+      return { ...hookResult, automatic: false };
     }
 
     // Step 2: Rule-based retry if retryable
-    if (error.retryable && retryCount < this.maxRetries && retryFn) {
+    if (error.retryable && automaticRetries < this.maxRetries) {
       return {
         strategy: 'retry',
-        delay: this.baseDelayMs * Math.pow(2, retryCount),
+        automatic: true,
+        delay: this.baseDelayMs * Math.pow(2, automaticRetries),
       };
     }
 
@@ -88,7 +89,6 @@ export class ErrorHandler {
 
 Respond with one of these strategies:
 - "retry": Retry the failed operation
-- "reassign": Assign the subtask to a different agent
 - "skip": Skip the failed subtask and continue
 - "fail": Abort the entire plan
 
