@@ -33,7 +33,9 @@ function setup(opts?: { allowed?: string[]; permissions?: PermissionsConfig }) {
   registry.register(echoTool);
   registry.register(writeTool);
 
-  const permissions: PermissionsConfig = opts?.permissions ?? { autoApprove: ['read-only', 'write'] };
+  const permissions: PermissionsConfig = opts?.permissions ?? {
+    autoApprove: ['read-only', 'write'],
+  };
   const allowed = opts?.allowed ?? ['echo', 'write-file'];
 
   return new ScopedToolRegistry(registry, allowed, 'test-agent', permissions, dummyContext);
@@ -48,8 +50,9 @@ describe('ScopedToolRegistry', () => {
 
   it('invoke denied tool throws ToolAccessDeniedError', async () => {
     const scoped = setup({ allowed: ['echo'] });
-    await expect(scoped.invoke('write-file', { path: 'a', content: 'b' }))
-      .rejects.toThrow(ToolAccessDeniedError);
+    await expect(scoped.invoke('write-file', { path: 'a', content: 'b' })).rejects.toThrow(
+      ToolAccessDeniedError,
+    );
   });
 
   it('Zod validation rejects bad params', async () => {
@@ -95,8 +98,9 @@ describe('ScopedToolRegistry', () => {
         onConfirmation,
       },
     });
-    await expect(scoped.invoke('write-file', { path: 'f', content: 'c' }))
-      .rejects.toThrow(ToolConfirmationDeniedError);
+    await expect(scoped.invoke('write-file', { path: 'f', content: 'c' })).rejects.toThrow(
+      ToolConfirmationDeniedError,
+    );
   });
 
   it('list returns only allowed tools that exist in registry', () => {
