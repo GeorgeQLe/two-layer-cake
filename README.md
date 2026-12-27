@@ -307,9 +307,11 @@ interface LLMAdapter {
 
 Errors follow a three-tier strategy:
 
-1. **Rule-based retry** — Transient errors are retried with exponential backoff (default: 3 retries)
-2. **LLM escalation** — After retry exhaustion, the planner LLM decides: retry, reassign, skip, or fail
-3. **Hook override** — The `onError` hook can override any strategy
+1. **Rule-based retry** — An error with `retryable: true` (a subtask timeout, for example) is retried up to 3 times, waiting 1, 2 and 4 seconds
+2. **LLM escalation** — After retry exhaustion, or for any other error, the planner LLM decides: retry, skip, or fail
+3. **Hook override** — The `onError` hook can override any strategy, and can hand the subtask to another agent with `{ strategy: 'reassign', reassignTo: 'agent-name' }`
+
+The planner and hooks can request up to three additional attempts per subtask, shared between retries and reassignments. These attempts have a separate limit from the three automatic retries. The hook's `retryCount` includes both kinds of attempts.
 
 ### Recursive Planning
 

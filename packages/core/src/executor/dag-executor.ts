@@ -10,6 +10,7 @@ import type { AgentRegistry } from '../agents/agent-registry.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import type { HookRunner } from '../hooks/hook-runner.js';
 import type { ErrorHandler } from '../errors/error-handler.js';
+import { sleep } from '../errors/retry.js';
 import type { EventBus } from '../observability/event-bus.js';
 import type { TokenBudgetTracker } from '../llm/token-budget.js';
 import { ConcurrencyPool } from './concurrency-pool.js';
@@ -165,7 +166,7 @@ export class DAGExecutor {
         }
 
         // Resolve agent
-        const agent = this.config.agentRegistry.resolve(effectiveSubtask.agentType);
+        let agent = this.config.agentRegistry.resolve(effectiveSubtask.agentType);
         if (!agent) {
           throw new Error(`Unknown agent type: ${effectiveSubtask.agentType}`);
         }
@@ -188,8 +189,9 @@ export class DAGExecutor {
 
         // Execute
         let result: SubtaskResult<unknown>;
-        let retryCount = 0;
-        const maxRetries = 3;
+        let automaticRetries = 0;
+        let recoveryAttempts = 0;
+        const maxRecoveryAttempts = 3;
 
         while (true) {
           try {
@@ -205,14 +207,19 @@ export class DAGExecutor {
               errorDetail,
               this.plan,
               effectiveSubtask,
-              retryCount,
+              automaticRetries + recoveryAttempts,
+              automaticRetries,
             );
             if (signal.aborted) return;
 
-            if (strategy.strategy === 'retry' && retryCount < maxRetries) {
-              retryCount++;
+            if (
+              strategy.strategy === 'retry' &&
+              (strategy.automatic || recoveryAttempts < maxRecoveryAttempts)
+            ) {
+              if (strategy.automatic) automaticRetries++;
+              else recoveryAttempts++;
               if (strategy.delay) {
-                await new Promise((r) => setTimeout(r, strategy.delay));
+                await sleep(strategy.delay, signal);
               }
               continue;
             }
@@ -236,7 +243,22 @@ export class DAGExecutor {
               return;
             }
 
-            // reassign or other: treat as failure
+            if (
+              strategy.strategy === 'reassign' &&
+              strategy.reassignTo &&
+              recoveryAttempts < maxRecoveryAttempts
+            ) {
+              const replacement = this.config.agentRegistry.resolve(strategy.reassignTo);
+              if (replacement) {
+                recoveryAttempts++;
+                agent = replacement;
+                effectiveSubtask = { ...effectiveSubtask, agentType: replacement.name };
+                subtask.agentType = replacement.name;
+                continue;
+              }
+            }
+
+            // Out of attempts, or no such agent to reassign to: treat as failure
             subtask.status = 'FAILED';
             subtask.error = errorDetail;
             eventBus.emit('subtask:failed', subtask, errorDetail);
