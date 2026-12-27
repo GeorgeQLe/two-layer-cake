@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { DAGExecutor, type DAGExecutorConfig } from '../../src/executor/dag-executor.js';
 import { AgentRegistry } from '../../src/agents/agent-registry.js';
 import { ToolRegistry } from '../../src/tools/tool-registry.js';
@@ -606,6 +606,53 @@ describe('DAGExecutor', () => {
       expect(statuses(plan)).toEqual({ slow: 'COMPLETED', scout: 'COMPLETED', new: 'COMPLETED' });
       expect([...results.keys()].sort()).toEqual(['new', 'scout', 'slow']);
       expect(events).toContain('replan:triggered');
+    });
+
+    it('replaces independent ready work that still needs a concurrency slot', async () => {
+      const ran: string[] = [];
+      const plan = planOf(makeSubtask('scout', 'worker'), makeSubtask('old', 'worker'));
+      const results = await run(
+        plan,
+        (s) => {
+          ran.push(s.id);
+          return { status: 'success', data: s.id, replanNeeded: s.id === 'scout' };
+        },
+        {
+          maxConcurrency: 1,
+          replan: async () => planOf(makeSubtask('new', 'worker')),
+        },
+      ).done;
+
+      expect(ran).toEqual(['scout', 'new']);
+      expect(statuses(plan)).toEqual({ scout: 'COMPLETED', new: 'COMPLETED' });
+      expect([...results.keys()]).toEqual(['scout', 'new']);
+    });
+
+    it('does not start another attempt if cancelled during a hook retry delay', async () => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const hookRunner = new HookRunner({
+          onError: () => ({ strategy: 'retry' as const, delay: 100 }),
+        });
+        const errorHandler = new ErrorHandler({ hookRunner, llm: new MockLLMAdapter() });
+        const plan = planOf(makeSubtask('a', 'worker'));
+        const attempt = vi.fn(() => {
+          throw new Error('retry me');
+        });
+        const { done } = run(plan, attempt, { hookRunner, errorHandler, signal: controller.signal });
+
+        await vi.advanceTimersByTimeAsync(50);
+        expect(attempt).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(1);
+        controller.abort();
+        await done;
+        await vi.advanceTimersByTimeAsync(100);
+        expect(attempt).toHaveBeenCalledTimes(1);
+        expect(statuses(plan)).toEqual({ a: 'SKIPPED' });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('does not change a cancelled plan when a pending replan resolves', async () => {

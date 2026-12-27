@@ -76,7 +76,8 @@ export class DAGExecutor {
     try {
       while (!signal.aborted) {
         for (const subtask of this.getReadySubtasks()) {
-          if (signal.aborted) break;
+          // Keep ready work pending until a slot opens so a replan can replace it.
+          if (signal.aborted || running.size >= this.config.maxConcurrency) break;
           const dispatch: Promise<void> = this.dispatchSubtask(subtask).finally(() =>
             running.delete(dispatch),
           );
@@ -192,6 +193,8 @@ export class DAGExecutor {
 
         while (true) {
           try {
+            // Cancellation may have arrived during a retry delay.
+            if (signal.aborted) return;
             result = await this.agentRunner.run(agent, effectiveSubtask, signal);
             break;
           } catch (error) {
