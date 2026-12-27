@@ -98,6 +98,57 @@ describe('DAGExecutor retries', () => {
     expect(plan.subtasks[0]!.status).toBe('FAILED');
   });
 
+  it('honors a retry from the planner after all three automatic retries', async () => {
+    const { attempts, llm, plan, execute } = setup(Array.from({ length: 4 }, transient));
+    llm.completeHandler = () => ({
+      content: JSON.stringify({ strategy: 'retry' }),
+      tokensUsed: { input: 10, output: 10 },
+      finishReason: 'stop',
+    });
+
+    await execute();
+
+    expect(attempts).toHaveLength(5);
+    expect(llm.calls).toHaveLength(1);
+    expect(plan.subtasks[0]!.status).toBe('COMPLETED');
+  });
+
+  it('bounds planner retries independently of the automatic backoff', async () => {
+    const { attempts, llm, plan, execute } = setup(Array.from({ length: 10 }, transient));
+    llm.completeHandler = () => ({
+      content: JSON.stringify({ strategy: 'retry' }),
+      tokensUsed: { input: 10, output: 10 },
+      finishReason: 'stop',
+    });
+
+    await execute();
+
+    expect(attempts).toHaveLength(7);
+    expect(plan.subtasks[0]!.status).toBe('FAILED');
+  });
+
+  it('identifies the current agent to error hooks after reassignment', async () => {
+    const seen: Array<[string | undefined, number]> = [];
+    const { attempts, plan, execute } = setup(
+      [new Error('first failed'), new Error('second failed')],
+      (_error, { subtask, retryCount }) => {
+        seen.push([subtask?.agentType, retryCount]);
+        return subtask?.agentType === 'first'
+          ? { strategy: 'reassign', reassignTo: 'second' }
+          : { strategy: 'fail' };
+      },
+    );
+
+    await execute();
+
+    expect(attempts).toEqual(['first', 'second']);
+    expect(seen).toEqual([
+      ['first', 0],
+      ['second', 1],
+    ]);
+    expect(plan.subtasks[0]).toMatchObject({ status: 'FAILED', agentType: 'second' });
+  });
+
   it('does not retry an error that is not retryable', async () => {
     const { attempts, execute } = setup([new Error('permanent')]);
     await execute();

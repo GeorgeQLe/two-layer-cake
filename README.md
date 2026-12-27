@@ -309,6 +309,8 @@ Errors follow a three-tier strategy:
 2. **LLM escalation** — After retry exhaustion, or for any other error, the planner LLM decides: retry, skip, or fail
 3. **Hook override** — The `onError` hook can override any strategy, and can hand the subtask to another agent with `{ strategy: 'reassign', reassignTo: 'agent-name' }`
 
+The planner and hooks can request up to three additional attempts per subtask, shared between retries and reassignments. These attempts have a separate limit from the three automatic retries. The hook's `retryCount` includes both kinds of attempts.
+
 ### Recursive Planning
 
 Agents can invoke the planner to decompose complex subtasks into sub-plans:

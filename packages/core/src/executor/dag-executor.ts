@@ -188,8 +188,9 @@ export class DAGExecutor {
 
         // Execute
         let result: SubtaskResult<unknown>;
-        let retryCount = 0;
-        const maxRetries = 3;
+        let automaticRetries = 0;
+        let recoveryAttempts = 0;
+        const maxRecoveryAttempts = 3;
 
         while (true) {
           try {
@@ -203,12 +204,17 @@ export class DAGExecutor {
               errorDetail,
               this.plan,
               effectiveSubtask,
-              retryCount,
+              automaticRetries + recoveryAttempts,
+              automaticRetries,
             );
             if (signal.aborted) return;
 
-            if (strategy.strategy === 'retry' && retryCount < maxRetries) {
-              retryCount++;
+            if (
+              strategy.strategy === 'retry' &&
+              (strategy.automatic || recoveryAttempts < maxRecoveryAttempts)
+            ) {
+              if (strategy.automatic) automaticRetries++;
+              else recoveryAttempts++;
               if (strategy.delay) {
                 await sleep(strategy.delay, signal);
               }
@@ -234,11 +240,17 @@ export class DAGExecutor {
               return;
             }
 
-            if (strategy.strategy === 'reassign' && strategy.reassignTo && retryCount < maxRetries) {
+            if (
+              strategy.strategy === 'reassign' &&
+              strategy.reassignTo &&
+              recoveryAttempts < maxRecoveryAttempts
+            ) {
               const replacement = this.config.agentRegistry.resolve(strategy.reassignTo);
               if (replacement) {
-                retryCount++;
+                recoveryAttempts++;
                 agent = replacement;
+                effectiveSubtask = { ...effectiveSubtask, agentType: replacement.name };
+                subtask.agentType = replacement.name;
                 continue;
               }
             }

@@ -37,7 +37,8 @@ export class ErrorHandler {
     plan: Plan,
     subtask: Subtask | undefined,
     retryCount: number,
-  ): Promise<ErrorStrategy> {
+    automaticRetries = retryCount,
+  ): Promise<ErrorStrategy & { automatic?: boolean }> {
     // Step 1: Check onError hook for override
     const hookResult = await this.hookRunner.run('onError', error, {
       plan,
@@ -46,14 +47,15 @@ export class ErrorHandler {
     });
 
     if (hookResult) {
-      return hookResult;
+      return { ...hookResult, automatic: false };
     }
 
     // Step 2: Rule-based retry if retryable
-    if (error.retryable && retryCount < this.maxRetries) {
+    if (error.retryable && automaticRetries < this.maxRetries) {
       return {
         strategy: 'retry',
-        delay: this.baseDelayMs * Math.pow(2, retryCount),
+        automatic: true,
+        delay: this.baseDelayMs * Math.pow(2, automaticRetries),
       };
     }
 
