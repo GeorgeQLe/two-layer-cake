@@ -1,10 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Orchestrator } from '../../src/orchestrator/orchestrator.js';
+import { InMemoryPlanStore } from '../../src/state/in-memory-store.js';
 import { MockLLMAdapter } from '../helpers/mock-llm.js';
 import { defineAgent } from '../../src/agents/define-agent.js';
 import { resetPlanIdCounter } from '../../src/planner/planner.js';
 import { PlanValidationError } from '../../src/errors/sdk-errors.js';
-import type { HookMap, Plan, StructuredEvent, ErrorDetail } from '../../src/types/index.js';
+import type {
+  AggregatedResult,
+  HookMap,
+  Plan,
+  StructuredEvent,
+  ErrorDetail,
+} from '../../src/types/index.js';
 
 function makePlanOutput() {
   return {
@@ -22,7 +29,7 @@ function makePlanOutput() {
   };
 }
 
-function createOrchestrator(opts?: { hooks?: HookMap }) {
+function createOrchestrator(opts?: { hooks?: HookMap; store?: InMemoryPlanStore }) {
   const llm = new MockLLMAdapter();
   llm.structuredHandler = () => makePlanOutput();
 
@@ -41,6 +48,7 @@ function createOrchestrator(opts?: { hooks?: HookMap }) {
     planner: { llm },
     agents: [workerAgent],
     hooks: opts?.hooks,
+    store: opts?.store,
     permissions: { autoApprove: ['read-only', 'write', 'execute', 'network'] },
     limits: { maxTokensPerPlan: 100_000 },
     maxConcurrency: 2,
@@ -284,6 +292,46 @@ describe('Orchestrator', () => {
       expect(events[0]).toHaveProperty('type');
       expect(events[0]).toHaveProperty('timestamp');
       expect(events[0]).toHaveProperty('planId');
+      expect(events.find((e) => e.type === 'subtask:completed')!.subtaskId).toBe('task-1');
+
+      const last = events.at(-1)!;
+      expect(last.type).toBe('plan:completed');
+      expect((last.data as [Plan, AggregatedResult])[1].results.size).toBe(1);
+    });
+
+    it('reports persistence failure instead of streaming a premature success', async () => {
+      const store = new InMemoryPlanStore();
+      vi.spyOn(store, 'update').mockRejectedValue(new Error('store unavailable'));
+      const { orchestrator } = createOrchestrator({ store });
+      const terminal: StructuredEvent[] = [];
+      for await (const event of orchestrator.stream('stream test')) {
+        if (['plan:completed', 'plan:cancelled', 'plan:failed'].includes(event.type)) {
+          terminal.push(event);
+        }
+      }
+      expect(terminal.map((event) => event.type)).toEqual(['plan:failed']);
+      expect(terminal[0]!.planId).not.toBe('');
+      expect((terminal[0]!.data as [Plan, ErrorDetail])[0].id).toBe(terminal[0]!.planId);
+      expect((terminal[0]!.data as [Plan, ErrorDetail])[1].message).toBe('store unavailable');
+    });
+
+    it('ends with plan:failed when planning fails', async () => {
+      const { orchestrator, llm } = createOrchestrator();
+      const previous = await orchestrator.run('previous successful run');
+      expect(previous.plan.id).not.toBe('');
+      llm.structuredHandler = () => {
+        throw new Error('planner exploded');
+      };
+
+      const events: StructuredEvent[] = [];
+      for await (const event of orchestrator.stream('stream test')) {
+        events.push(event);
+      }
+
+      expect(events.map((e) => e.type)).toEqual(['plan:failed']);
+      expect(events[0]!.planId).toBe('');
+      expect((events[0]!.data as [Plan, ErrorDetail])[0].id).toBe('');
+      expect((events[0]!.data as [Plan, ErrorDetail])[1].message).toBe('planner exploded');
     });
   });
 
@@ -401,33 +449,53 @@ describe('Orchestrator', () => {
   });
 
   describe('createSubPlan / maxPlanDepth', () => {
-    it.each([0, 1])('enforces the depth limit from a plan at depth %i', async (depth) => {
+    it('throws when maxPlanDepth is exceeded', async () => {
       const llm = new MockLLMAdapter();
-      llm.structuredHandler = makePlanOutput;
-      let subPlan: Promise<Plan> | undefined;
+      llm.structuredHandler = () => ({
+        interpretation: 'depth plan',
+        subtasks: [
+          {
+            id: 'd1',
+            description: 'Work',
+            agentType: 'depth-worker',
+            dependsOn: [],
+            priority: 'medium',
+          },
+        ],
+      });
+
+      const depths: number[] = [];
+      const errors: unknown[] = [];
       const worker = defineAgent({
-        name: 'test-worker',
+        name: 'depth-worker',
         description: 'Worker',
         capabilities: ['work'],
         execute: async (_subtask, context) => {
-          subPlan = context.createSubPlan?.('sub-objective');
-          await subPlan;
+          if (context.createSubPlan) {
+            try {
+              const child = await context.createSubPlan('sub-objective');
+              depths.push(child.depth);
+            } catch (e) {
+              errors.push(e);
+            }
+          }
           return { status: 'success' as const, data: null, metadata: { durationMs: 0 } };
         },
       });
+
       const orchestrator = new Orchestrator({
         planner: { llm },
         agents: [worker],
-        hooks: { afterPlan: (plan) => ({ ...plan, depth }) },
+        permissions: { autoApprove: ['read-only', 'write', 'execute', 'network'] },
+        limits: { maxTokensPerPlan: 100_000 },
         maxPlanDepth: 1,
       });
 
-      const { plan } = await orchestrator.run('depth test');
-      if (depth === 0) {
-        await expect(subPlan).resolves.toMatchObject({ depth: 1, parentPlanId: plan.id });
-      } else {
-        await expect(subPlan).rejects.toThrow('Max plan depth (1) exceeded');
-      }
+      await orchestrator.run('depth test');
+
+      // The root can create one child. That child cannot create another.
+      expect(depths).toEqual([1]);
+      expect(errors).toEqual([new Error('Max plan depth (1) exceeded')]);
     });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { validateDAG } from '../../src/executor/dag-validator.js';
-import { DAGCycleError } from '../../src/errors/sdk-errors.js';
+import { DAGCycleError, PlanValidationError } from '../../src/errors/sdk-errors.js';
 import type { Subtask } from '../../src/types/plan.js';
 
 function makeSubtask(id: string, dependsOn: string[] = []): Subtask {
@@ -20,20 +20,12 @@ describe('validateDAG', () => {
   });
 
   it('accepts a valid linear chain (a -> b -> c)', () => {
-    const subtasks = [
-      makeSubtask('a'),
-      makeSubtask('b', ['a']),
-      makeSubtask('c', ['b']),
-    ];
+    const subtasks = [makeSubtask('a'), makeSubtask('b', ['a']), makeSubtask('c', ['b'])];
     expect(() => validateDAG(subtasks)).not.toThrow();
   });
 
   it('accepts parallel tasks with no dependencies', () => {
-    const subtasks = [
-      makeSubtask('a'),
-      makeSubtask('b'),
-      makeSubtask('c'),
-    ];
+    const subtasks = [makeSubtask('a'), makeSubtask('b'), makeSubtask('c')];
     expect(() => validateDAG(subtasks)).not.toThrow();
   });
 
@@ -48,19 +40,12 @@ describe('validateDAG', () => {
   });
 
   it('throws DAGCycleError for a simple cycle (a -> b -> a)', () => {
-    const subtasks = [
-      makeSubtask('a', ['b']),
-      makeSubtask('b', ['a']),
-    ];
+    const subtasks = [makeSubtask('a', ['b']), makeSubtask('b', ['a'])];
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 
   it('throws DAGCycleError for a three-node cycle', () => {
-    const subtasks = [
-      makeSubtask('a', ['c']),
-      makeSubtask('b', ['a']),
-      makeSubtask('c', ['b']),
-    ];
+    const subtasks = [makeSubtask('a', ['c']), makeSubtask('b', ['a']), makeSubtask('c', ['b'])];
     try {
       validateDAG(subtasks);
       expect.unreachable('should have thrown');
@@ -71,9 +56,7 @@ describe('validateDAG', () => {
   });
 
   it('throws DAGCycleError for a self-referencing task', () => {
-    const subtasks = [
-      makeSubtask('a', ['a']),
-    ];
+    const subtasks = [makeSubtask('a', ['a'])];
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 
@@ -89,12 +72,15 @@ describe('validateDAG', () => {
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 
-  it('ignores dependencies on unknown task ids', () => {
-    const subtasks = [
-      makeSubtask('a', ['unknown-id']),
-      makeSubtask('b', ['a']),
-    ];
-    // unknown deps are not in the id set, so they are skipped
-    expect(() => validateDAG(subtasks)).not.toThrow();
+  it('rejects a dependency on an unknown subtask', () => {
+    const subtasks = [makeSubtask('a', ['unknown-id']), makeSubtask('b', ['a'])];
+    expect(() => validateDAG(subtasks)).toThrow(PlanValidationError);
+    expect(() => validateDAG(subtasks)).toThrow('subtask "a" depends on unknown "unknown-id"');
+  });
+
+  it('rejects duplicate subtask ids', () => {
+    expect(() => validateDAG([makeSubtask('a'), makeSubtask('a')])).toThrow(
+      'duplicate subtask id "a"',
+    );
   });
 });
