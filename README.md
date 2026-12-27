@@ -143,6 +143,8 @@ Each tool declares a risk level (`read-only`, `write`, `execute`, `network`) use
 
 **Built-in tools:** `http-fetch` (network requests) and `text-extraction` (HTML/JSON/text processing) are registered automatically.
 
+`http-fetch` only reaches public addresses: it rejects loopback, private, link-local and other special-purpose addresses, host names that resolve to one, and redirects that lead to one. The name is looked up before the request is made, so if agents handle untrusted input, restrict outgoing traffic at the network level as well.
+
 **Web search** is provided as a configurable wrapper — bring your own search API:
 
 ```typescript
