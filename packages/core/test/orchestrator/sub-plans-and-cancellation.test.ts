@@ -63,6 +63,35 @@ describe('sub-plans', () => {
     expect(refusals).toEqual(['Max plan depth (2) exceeded']);
   });
 
+  it('keeps the root identity and depth when afterPlan mutates and replaces the plan', async () => {
+    const store = new InMemoryPlanStore();
+    let rootId = '';
+    const { orchestrator, subPlans, refusals } = nested({
+      store,
+      maxPlanDepth: 1,
+      hooks: {
+        afterPlan: (plan) => {
+          if (rootId) return plan;
+          rootId = plan.id;
+          plan.id = 'mutated';
+          plan.depth = -1;
+          plan.parentPlanId = 'other';
+          return { ...plan, id: 'replacement', interpretation: 'edited' };
+        },
+      },
+    });
+
+    const { plan } = await orchestrator.run('nest');
+
+    expect(plan).toMatchObject({ id: rootId, depth: 0, interpretation: 'edited' });
+    expect(plan).not.toHaveProperty('parentPlanId');
+    expect(subPlans).toHaveLength(1);
+    expect(subPlans[0]).toMatchObject({ depth: 1, parentPlanId: rootId });
+    expect(refusals).toEqual(['Max plan depth (1) exceeded']);
+    expect(await store.load(rootId)).toMatchObject({ status: 'COMPLETED', plan: { id: rootId } });
+    expect(await store.load('replacement')).toBeNull();
+  });
+
   it('preserves ancestry when a hook returns a child with a different depth', async () => {
     let changed = false;
     const { orchestrator, subPlans, refusals } = nested({
@@ -152,7 +181,7 @@ describe('sub-plans', () => {
 });
 
 describe('cancellation and timeout outcome', () => {
-  function slow(config?: Partial<OrchestratorConfig>) {
+  function slow(config?: Partial<OrchestratorConfig>, onInit?: () => Promise<void>) {
     const llm = new MockLLMAdapter();
     llm.structuredHandler = () => ({
       interpretation: 'slow',
@@ -170,6 +199,7 @@ describe('cancellation and timeout outcome', () => {
       name: 'slow',
       description: 'Slow',
       capabilities: ['work'],
+      onInit,
       execute: async (subtask, context) => {
         signals.push(context.abortSignal);
         started.push(subtask.id);
@@ -202,6 +232,61 @@ describe('cancellation and timeout outcome', () => {
     expect(signals[0]?.aborted).toBe(true);
     expect(result.plan.subtasks.find((task) => task.id === 'b')?.status).toBe('SKIPPED');
     expect((await store.load(planId))!.status).toBe('CANCELLED');
+  });
+
+  it('skips execution when an agent:started listener cancels synchronously', async () => {
+    const { orchestrator, bus, outcomes, started } = slow();
+    let planId = '';
+    bus.on('plan:created', (plan) => {
+      planId = plan.id;
+    });
+    bus.on('agent:started', () => orchestrator.cancel(planId));
+
+    await orchestrator.run('x');
+
+    expect(outcomes).toEqual(['cancelled']);
+    expect(started).toEqual([]);
+  });
+
+  it('skips execution when cancelled during agent initialization', async () => {
+    let entered!: () => void;
+    const initializing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let finish!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { orchestrator, bus, outcomes, started } = slow(undefined, () => {
+      entered();
+      return ready;
+    });
+    let planId = '';
+    bus.on('plan:created', (plan) => {
+      planId = plan.id;
+    });
+
+    const done = orchestrator.run('x');
+    await initializing;
+    orchestrator.cancel(planId);
+    finish();
+    await done;
+
+    expect(outcomes).toEqual(['cancelled']);
+    expect(started).toEqual([]);
+  });
+
+  it('cancels a replacement plan through the ID published at execution', async () => {
+    const { orchestrator, bus, store, outcomes, started } = slow({
+      hooks: { afterPlan: (plan) => ({ ...plan, id: 'replacement' }) },
+    });
+    bus.on('plan:executing', (plan) => orchestrator.cancel(plan.id));
+
+    const { plan } = await orchestrator.run('x');
+
+    expect(outcomes).toEqual(['cancelled']);
+    expect(started).toEqual([]);
+    expect((await store.load(plan.id))?.status).toBe('CANCELLED');
   });
 
   it('can be cancelled from a plan:created listener', async () => {
