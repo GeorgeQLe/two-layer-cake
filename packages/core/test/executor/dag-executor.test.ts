@@ -8,7 +8,7 @@ import { EventBus } from '../../src/observability/event-bus.js';
 import { TokenBudgetTracker } from '../../src/llm/token-budget.js';
 import { MockLLMAdapter } from '../helpers/mock-llm.js';
 import { defineAgent } from '../../src/agents/define-agent.js';
-import type { Plan, Subtask } from '../../src/types/index.js';
+import type { Plan, Subtask, SubtaskResult } from '../../src/types/index.js';
 
 function makeSubtask(id: string, agentType: string, dependsOn: string[] = []): Subtask {
   return {
@@ -434,6 +434,207 @@ describe('DAGExecutor', () => {
 
       expect(receivedContext).toContain('Initial context');
       expect(receivedContext).toContain('[parent]: parent-data');
+    });
+  });
+
+  describe('outcomes and scheduling', () => {
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    function planOf(...subtasks: Subtask[]): Plan {
+      return { id: 'plan-outcomes', interpretation: 'outcomes', subtasks, depth: 0 };
+    }
+
+    function statuses(plan: Plan): Record<string, string> {
+      return Object.fromEntries(plan.subtasks.map((s) => [s.id, s.status]));
+    }
+
+    /** Runs a plan with one agent, whose behaviour is chosen per subtask id. */
+    function run(
+      plan: Plan,
+      behaviour: (subtask: Subtask) => Promise<unknown> | unknown,
+      overrides?: Partial<DAGExecutorConfig>,
+    ) {
+      const config = createConfig(plan, overrides);
+      config.agentRegistry.register(
+        defineAgent({
+          name: 'worker',
+          description: 'W',
+          capabilities: ['work'],
+          execute: async (subtask) => {
+            const outcome = await behaviour(subtask);
+            return outcome !== null && typeof outcome === 'object' && 'status' in outcome
+              ? (outcome as SubtaskResult<unknown>)
+              : { status: 'success' as const, data: outcome };
+          },
+        }),
+      );
+      return { config, done: new DAGExecutor(config).execute() };
+    }
+
+    it('rejects a plan that depends on an unknown subtask', async () => {
+      const { done } = run(planOf(makeSubtask('a', 'worker', ['missing'])), () => 'ok');
+      await expect(done).rejects.toThrow('depends on unknown "missing"');
+    });
+
+    it('skips every descendant of a failed subtask, whatever the plan order', async () => {
+      const ran: string[] = [];
+      const plan = planOf(
+        makeSubtask('d', 'worker', ['c']),
+        makeSubtask('c', 'worker', ['b']),
+        makeSubtask('b', 'worker', ['a']),
+        makeSubtask('a', 'worker'),
+        makeSubtask('other', 'worker'),
+      );
+      await run(plan, (s) => {
+        ran.push(s.id);
+        if (s.id === 'a') throw new Error('boom');
+        return 'ok';
+      }).done;
+
+      expect(statuses(plan)).toEqual({
+        a: 'FAILED',
+        b: 'SKIPPED',
+        c: 'SKIPPED',
+        d: 'SKIPPED',
+        other: 'COMPLETED',
+      });
+      expect(ran.sort()).toEqual(['a', 'other']);
+    });
+
+    it('still runs the dependents of a subtask skipped by the error strategy', async () => {
+      const hookRunner = new HookRunner({ onError: () => ({ strategy: 'skip' as const }) });
+      const errorHandler = new ErrorHandler({ hookRunner, llm: new MockLLMAdapter() });
+      const plan = planOf(makeSubtask('a', 'worker'), makeSubtask('b', 'worker', ['a']));
+      await run(
+        plan,
+        (s) => {
+          if (s.id === 'a') throw new Error('optional');
+          return 'ok';
+        },
+        { hookRunner, errorHandler },
+      ).done;
+      expect(statuses(plan)).toEqual({ a: 'SKIPPED', b: 'COMPLETED' });
+    });
+
+    it('records a returned failed result as a failure', async () => {
+      const plan = planOf(makeSubtask('a', 'worker'), makeSubtask('b', 'worker', ['a']));
+      const error = { code: 'NO_DATA', message: 'nothing found', retryable: false, source: 'agent' };
+      const events: string[] = [];
+      const eventBus = new EventBus();
+      eventBus.onStructured((e) => events.push(e.type));
+      const results = await run(plan, () => ({ status: 'failed', data: 'partial notes', errors: [error] }), {
+        eventBus,
+      }).done;
+
+      expect(statuses(plan)).toEqual({ a: 'FAILED', b: 'SKIPPED' });
+      expect(plan.subtasks[0]!.error).toEqual(error);
+      expect(results.get('a')!.data).toBe('partial notes');
+      expect(events).toContain('subtask:failed');
+      expect(events).not.toContain('subtask:completed');
+    });
+
+    it('gives dependents the upstream results when the planner set no context', async () => {
+      const seen: Record<string, string | undefined> = {};
+      await run(
+        planOf(
+          makeSubtask('a', 'worker'),
+          makeSubtask('b', 'worker'),
+          makeSubtask('c', 'worker', ['a', 'b']),
+        ),
+        (s) => {
+          seen[s.id] = s.contextFromPrevious;
+          return s.id === 'a' ? 'text' : { n: 1 };
+        },
+      ).done;
+      expect(seen).toEqual({ a: undefined, b: undefined, c: '[a]: text\n\n[b]: {"n":1}' });
+    });
+
+    it('starts a subtask when its own dependencies finish, not when the whole batch does', async () => {
+      const finished: string[] = [];
+      await run(
+        planOf(
+          makeSubtask('slow', 'worker'),
+          makeSubtask('fast', 'worker'),
+          makeSubtask('after-fast', 'worker', ['fast']),
+        ),
+        async (s) => {
+          if (s.id === 'slow') await sleep(150);
+          finished.push(s.id);
+          return 'ok';
+        },
+      ).done;
+      expect(finished).toEqual(['fast', 'after-fast', 'slow']);
+    });
+
+    it('keeps running subtasks and updates the original plan when it is re-planned', async () => {
+      const ran: string[] = [];
+      const plan = planOf(
+        makeSubtask('slow', 'worker'),
+        makeSubtask('scout', 'worker'),
+        makeSubtask('old', 'worker', ['scout']),
+      );
+      const events: string[] = [];
+      const eventBus = new EventBus();
+      eventBus.onStructured((e) => events.push(e.type));
+      const results = await run(
+        plan,
+        async (s) => {
+          ran.push(s.id);
+          if (s.id === 'slow') await sleep(60);
+          return { status: 'success', data: s.id, replanNeeded: s.id === 'scout' };
+        },
+        {
+          eventBus,
+          // The planner takes longer than "slow", so "old" could start meanwhile.
+          replan: async () => {
+            await sleep(100);
+            return { ...planOf(makeSubtask('new', 'worker', ['scout', 'slow'])), id: 'other' };
+          },
+        },
+      ).done;
+
+      expect(ran).toEqual(['slow', 'scout', 'new']);
+      expect(statuses(plan)).toEqual({ slow: 'COMPLETED', scout: 'COMPLETED', new: 'COMPLETED' });
+      expect([...results.keys()].sort()).toEqual(['new', 'scout', 'slow']);
+      expect(events).toContain('replan:triggered');
+    });
+
+    it('stops at once when cancelled and ignores agents that finish later', async () => {
+      const controller = new AbortController();
+      const llm = new MockLLMAdapter();
+      const hookRunner = new HookRunner({});
+      const eventBus = new EventBus();
+      const events: string[] = [];
+      const plan = planOf(
+        makeSubtask('ignores-abort', 'worker'),
+        makeSubtask('throws', 'worker'),
+        makeSubtask('next', 'worker', ['throws']),
+      );
+      const { done } = run(
+        plan,
+        async (s) => {
+          await sleep(80);
+          if (s.id === 'throws') throw new Error('late');
+          return 'late';
+        },
+        {
+          signal: controller.signal,
+          hookRunner,
+          eventBus,
+          errorHandler: new ErrorHandler({ hookRunner, llm }),
+        },
+      );
+      setTimeout(() => controller.abort(), 10);
+      const results = await done;
+      const expected = { 'ignores-abort': 'SKIPPED', throws: 'SKIPPED', next: 'SKIPPED' };
+      expect(statuses(plan)).toEqual(expected);
+
+      eventBus.onStructured((e) => events.push(e.type));
+      await sleep(120);
+      expect(statuses(plan)).toEqual(expected);
+      expect(results.size).toBe(0);
+      expect(events.filter((e) => e.startsWith('subtask:'))).toEqual([]);
+      expect(llm.calls).toHaveLength(0);
     });
   });
 });

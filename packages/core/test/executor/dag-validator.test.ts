@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { validateDAG } from '../../src/executor/dag-validator.js';
-import { DAGCycleError } from '../../src/errors/sdk-errors.js';
+import { DAGCycleError, PlanValidationError } from '../../src/errors/sdk-errors.js';
 import type { Subtask } from '../../src/types/plan.js';
 
 function makeSubtask(id: string, dependsOn: string[] = []): Subtask {
@@ -89,12 +89,15 @@ describe('validateDAG', () => {
     expect(() => validateDAG(subtasks)).toThrow(DAGCycleError);
   });
 
-  it('ignores dependencies on unknown task ids', () => {
-    const subtasks = [
-      makeSubtask('a', ['unknown-id']),
-      makeSubtask('b', ['a']),
-    ];
-    // unknown deps are not in the id set, so they are skipped
-    expect(() => validateDAG(subtasks)).not.toThrow();
+  it('rejects a dependency on an unknown subtask', () => {
+    const subtasks = [makeSubtask('a', ['unknown-id']), makeSubtask('b', ['a'])];
+    expect(() => validateDAG(subtasks)).toThrow(PlanValidationError);
+    expect(() => validateDAG(subtasks)).toThrow('subtask "a" depends on unknown "unknown-id"');
+  });
+
+  it('rejects duplicate subtask ids', () => {
+    expect(() => validateDAG([makeSubtask('a'), makeSubtask('a')])).toThrow(
+      'duplicate subtask id "a"',
+    );
   });
 });

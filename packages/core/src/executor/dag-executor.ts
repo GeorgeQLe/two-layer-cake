@@ -38,7 +38,10 @@ export interface DAGExecutorConfig {
 export class DAGExecutor {
   private readonly pool: ConcurrencyPool;
   private readonly results = new Map<string, SubtaskResult<unknown>>();
-  private plan: Plan;
+  /** Failed subtasks, and those skipped because something they need failed. */
+  private readonly unavailable = new Set<string>();
+  private replansInProgress = 0;
+  private readonly plan: Plan;
   private readonly agentRunner: AgentRunner;
 
   constructor(private readonly config: DAGExecutorConfig) {
@@ -58,60 +61,81 @@ export class DAGExecutor {
   async execute(): Promise<Map<string, SubtaskResult<unknown>>> {
     const { eventBus, signal } = this.config;
 
+    validateDAG(this.plan.subtasks);
     eventBus.emit('plan:executing', this.plan);
 
-    while (true) {
-      if (signal.aborted) {
-        this.cancelPending();
-        break;
+    let onAbort: () => void = () => {};
+    const aborted = new Promise<void>((resolve) => {
+      onAbort = resolve;
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    // A subtask starts as soon as its own dependencies are done; it does not
+    // wait for unrelated subtasks that became ready at the same time.
+    const running = new Set<Promise<void>>();
+
+    try {
+      while (!signal.aborted) {
+        for (const subtask of this.getReadySubtasks()) {
+          const dispatch: Promise<void> = this.dispatchSubtask(subtask).finally(() =>
+            running.delete(dispatch),
+          );
+          running.add(dispatch);
+        }
+
+        if (running.size === 0) break;
+        await Promise.race([...running, aborted]);
       }
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
 
-      const ready = this.getReadySubtasks();
-      const inProgress = this.plan.subtasks.filter((s) => s.status === 'RUNNING');
-
-      if (ready.length === 0 && inProgress.length === 0) {
-        break;
-      }
-
-      if (ready.length === 0) {
-        // Wait for currently running tasks
-        await this.waitForAny();
-        continue;
-      }
-
-      const dispatches = ready.map((subtask) => this.dispatchSubtask(subtask));
-      await Promise.race([
-        Promise.allSettled(dispatches),
-        this.waitForAbort(signal),
-      ]);
+    if (signal.aborted) {
+      this.cancelUnfinished();
     }
 
     return this.results;
   }
 
   private getReadySubtasks(): Subtask[] {
-    return this.plan.subtasks.filter((s) => {
-      if (s.status !== 'PENDING' && s.status !== 'BLOCKED') return false;
+    // A re-plan in progress may replace the subtasks that have not started yet.
+    if (this.replansInProgress > 0) return [];
 
-      const allDepsComplete = s.dependsOn.every((depId) => {
-        const dep = this.plan.subtasks.find((d) => d.id === depId);
-        return dep?.status === 'COMPLETED' || dep?.status === 'SKIPPED';
-      });
+    this.skipSubtasksWithFailedDependencies();
 
-      // Check if any dependency failed
-      const anyDepFailed = s.dependsOn.some((depId) => {
-        const dep = this.plan.subtasks.find((d) => d.id === depId);
-        return dep?.status === 'FAILED';
-      });
+    const byId = new Map(this.plan.subtasks.map((s) => [s.id, s]));
+    return this.plan.subtasks.filter(
+      (s) =>
+        isWaiting(s) &&
+        s.dependsOn.every((depId) => {
+          const status = byId.get(depId)?.status;
+          return status === 'COMPLETED' || status === 'SKIPPED';
+        }),
+    );
+  }
 
-      if (anyDepFailed) {
-        s.status = 'SKIPPED';
-        this.config.eventBus.emit('subtask:skipped', s, 'Dependency failed');
-        return false;
+  /**
+   * Skips everything downstream of a failure. A subtask skipped on purpose (by
+   * a hook or by the error strategy) does not block the subtasks after it.
+   */
+  private skipSubtasksWithFailedDependencies(): void {
+    for (const subtask of this.plan.subtasks) {
+      if (subtask.status === 'FAILED') this.unavailable.add(subtask.id);
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const subtask of this.plan.subtasks) {
+        if (!isWaiting(subtask)) continue;
+        if (!subtask.dependsOn.some((depId) => this.unavailable.has(depId))) continue;
+
+        subtask.status = 'SKIPPED';
+        this.unavailable.add(subtask.id);
+        this.config.eventBus.emit('subtask:skipped', subtask, 'Dependency failed');
+        changed = true;
       }
-
-      return allDepsComplete;
-    });
+    }
   }
 
   private async dispatchSubtask(subtask: Subtask): Promise<void> {
@@ -143,21 +167,20 @@ export class DAGExecutor {
           throw new Error(`Unknown agent type: ${effectiveSubtask.agentType}`);
         }
 
-        // Add context from previous results
-        if (effectiveSubtask.contextFromPrevious) {
-          const contextData: string[] = [];
-          for (const depId of effectiveSubtask.dependsOn) {
-            const depResult = this.results.get(depId);
-            if (depResult) {
-              contextData.push(
-                `[${depId}]: ${typeof depResult.data === 'string' ? depResult.data : JSON.stringify(depResult.data)}`,
-              );
-            }
+        // Give the agent the results of the subtasks it depends on
+        const upstream: string[] = [];
+        for (const depId of effectiveSubtask.dependsOn) {
+          const depResult = this.results.get(depId);
+          if (depResult) {
+            upstream.push(
+              `[${depId}]: ${typeof depResult.data === 'string' ? depResult.data : JSON.stringify(depResult.data)}`,
+            );
           }
-          if (contextData.length > 0) {
-            effectiveSubtask.contextFromPrevious =
-              effectiveSubtask.contextFromPrevious + '\n\n' + contextData.join('\n\n');
-          }
+        }
+        if (upstream.length > 0) {
+          effectiveSubtask.contextFromPrevious = [effectiveSubtask.contextFromPrevious, ...upstream]
+            .filter(Boolean)
+            .join('\n\n');
         }
 
         // Execute
@@ -170,6 +193,7 @@ export class DAGExecutor {
             result = await this.agentRunner.run(agent, effectiveSubtask, signal);
             break;
           } catch (error) {
+            if (signal.aborted) return;
             const errorDetail = errorToErrorDetail(error);
 
             const strategy = await errorHandler.handle(
@@ -178,6 +202,7 @@ export class DAGExecutor {
               effectiveSubtask,
               retryCount,
             );
+            if (signal.aborted) return;
 
             if (strategy.strategy === 'retry' && retryCount < maxRetries) {
               retryCount++;
@@ -224,29 +249,42 @@ export class DAGExecutor {
         const hookResult = await hookRunner.run('afterAgentExecute', effectiveSubtask, result);
         const finalResult = hookResult || result;
 
-        subtask.status = 'COMPLETED';
+        // A cancelled plan has already recorded this subtask as skipped
+        if (signal.aborted) return;
+
         subtask.result = finalResult;
         this.results.set(subtask.id, finalResult);
-        eventBus.emit('subtask:completed', subtask, finalResult);
+
+        if (finalResult.status === 'failed') {
+          subtask.status = 'FAILED';
+          subtask.error = finalResult.errors?.[0] ?? {
+            code: 'AGENT_FAILURE',
+            message: `Agent ${agent.name} reported a failed result`,
+            retryable: false,
+            source: 'agent',
+          };
+          eventBus.emit('subtask:failed', subtask, subtask.error);
+        } else {
+          subtask.status = 'COMPLETED';
+          eventBus.emit('subtask:completed', subtask, finalResult);
+        }
 
         // Check if replan is needed
         if (finalResult.replanNeeded && this.config.replan) {
+          const reason = `Agent ${agent.name} flagged result for re-planning`;
+          this.replansInProgress++;
           try {
-            const newPlan = await this.config.replan(
-              this.plan,
-              this.results,
-              `Agent ${agent.name} flagged result for re-planning`,
-            );
-            validateDAG(newPlan.subtasks);
-            // Merge: keep completed subtasks, add new ones
-            this.mergePlan(newPlan);
+            eventBus.emit('replan:triggered', reason, this.plan);
+            this.mergePlan(await this.config.replan(this.plan, this.results, reason));
           } catch {
             // Replan failed, continue with current plan
+          } finally {
+            this.replansInProgress--;
           }
         }
       }, signal);
     } catch (error) {
-      if (subtask.status === 'RUNNING') {
+      if (subtask.status === 'RUNNING' && !signal.aborted) {
         const errorDetail = errorToErrorDetail(error);
         subtask.status = 'FAILED';
         subtask.error = errorDetail;
@@ -261,48 +299,29 @@ export class DAGExecutor {
     }
   }
 
+  /** Keeps every subtask that has started and replaces the ones still waiting. */
   private mergePlan(newPlan: Plan): void {
-    // Keep completed/failed/skipped subtasks, replace the rest
-    const completedIds = new Set(
-      this.plan.subtasks
-        .filter((s) => s.status === 'COMPLETED' || s.status === 'FAILED' || s.status === 'SKIPPED')
-        .map((s) => s.id),
-    );
+    const kept = this.plan.subtasks.filter((s) => !isWaiting(s));
+    const keptIds = new Set(kept.map((s) => s.id));
+    const subtasks = [...kept, ...newPlan.subtasks.filter((s) => !keptIds.has(s.id))];
+    validateDAG(subtasks);
 
-    const kept = this.plan.subtasks.filter((s) => completedIds.has(s.id));
-    const newSubtasks = newPlan.subtasks.filter((s) => !completedIds.has(s.id));
-
-    this.plan = {
-      ...this.plan,
-      subtasks: [...kept, ...newSubtasks],
-      interpretation: newPlan.interpretation,
-      reasoning: newPlan.reasoning,
-    };
+    // Update in place: the orchestrator reports on this same plan object.
+    this.plan.subtasks = subtasks;
+    this.plan.interpretation = newPlan.interpretation;
+    this.plan.reasoning = newPlan.reasoning;
   }
 
-  private cancelPending(): void {
+  private cancelUnfinished(): void {
     for (const subtask of this.plan.subtasks) {
-      if (subtask.status === 'PENDING' || subtask.status === 'BLOCKED') {
+      if (isWaiting(subtask) || subtask.status === 'RUNNING') {
         subtask.status = 'SKIPPED';
-        this.config.eventBus.emit(
-          'subtask:skipped',
-          subtask,
-          'Plan cancelled',
-        );
+        this.config.eventBus.emit('subtask:skipped', subtask, 'Plan cancelled');
       }
     }
   }
+}
 
-  private runningPromises = new Map<string, Promise<void>>();
-
-  private waitForAny(): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, 50));
-  }
-
-  private waitForAbort(signal: AbortSignal): Promise<void> {
-    if (signal.aborted) return Promise.resolve();
-    return new Promise((resolve) => {
-      signal.addEventListener('abort', () => resolve(), { once: true });
-    });
-  }
+function isWaiting(subtask: Subtask): boolean {
+  return subtask.status === 'PENDING' || subtask.status === 'BLOCKED';
 }
