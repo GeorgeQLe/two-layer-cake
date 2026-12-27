@@ -43,7 +43,12 @@ describe('ErrorHandler', () => {
     const llm = new MockLLMAdapter();
     const handler = new ErrorHandler({ hookRunner, llm });
 
-    const result = await handler.handle(makeError({ retryable: true }), makePlan(), makeSubtask(), 0);
+    const result = await handler.handle(
+      makeError({ retryable: true }),
+      makePlan(),
+      makeSubtask(),
+      0,
+    );
     expect(result.strategy).toBe('skip');
     expect(result.reason).toBe('hook decided');
     // LLM should NOT have been called
@@ -112,7 +117,12 @@ describe('ErrorHandler', () => {
     });
 
     const handler = new ErrorHandler({ hookRunner, llm });
-    const result = await handler.handle(makeError({ retryable: false }), makePlan(), makeSubtask(), 0);
+    const result = await handler.handle(
+      makeError({ retryable: false }),
+      makePlan(),
+      makeSubtask(),
+      0,
+    );
 
     expect(result.strategy).toBe('reassign');
     expect(llm.calls).toHaveLength(1);
@@ -137,7 +147,9 @@ describe('ErrorHandler', () => {
   it('defaults to fail when LLM itself throws', async () => {
     const hookRunner = new HookRunner({});
     const llm = new MockLLMAdapter();
-    llm.completeHandler = () => { throw new Error('LLM down'); };
+    llm.completeHandler = () => {
+      throw new Error('LLM down');
+    };
 
     const handler = new ErrorHandler({ hookRunner, llm });
     const result = await handler.handle(makeError(), makePlan(), makeSubtask(), 0);
