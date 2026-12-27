@@ -143,6 +143,8 @@ Each tool declares a risk level (`read-only`, `write`, `execute`, `network`) use
 
 **Built-in tools:** `http-fetch` (network requests) and `text-extraction` (HTML/JSON/text processing) are registered automatically.
 
+`http-fetch` only reaches public addresses: it rejects loopback, private, link-local and other special-purpose addresses, host names that resolve to one, and redirects that lead to one. The name is looked up before the request is made, so if agents handle untrusted input, restrict outgoing traffic at the network level as well.
+
 **Web search** is provided as a configurable wrapper — bring your own search API:
 
 ```typescript
@@ -181,11 +183,13 @@ const orchestrator = new Orchestrator({
     autoApprove: ['read-only'],
     requireConfirmation: ['write', 'execute', 'network'],
     onConfirmation: async (toolName, params) => {
-      return await promptUser(`Allow ${toolName}?`);
+      return await promptUser(`Allow ${toolName} with ${JSON.stringify(params)}?`);
     },
   },
 });
 ```
+
+`onConfirmation` receives the validated parameters of the call. A tool whose risk level is in `requireConfirmation` is denied if there is no `onConfirmation` handler. A risk level in neither list is allowed without confirmation.
 
 #### `run(objective)`
 
@@ -305,9 +309,11 @@ interface LLMAdapter {
 
 Errors follow a three-tier strategy:
 
-1. **Rule-based retry** — Transient errors are retried with exponential backoff (default: 3 retries)
-2. **LLM escalation** — After retry exhaustion, the planner LLM decides: retry, reassign, skip, or fail
-3. **Hook override** — The `onError` hook can override any strategy
+1. **Rule-based retry** — An error with `retryable: true` (a subtask timeout, for example) is retried up to 3 times, waiting 1, 2 and 4 seconds
+2. **LLM escalation** — After retry exhaustion, or for any other error, the planner LLM decides: retry, skip, or fail
+3. **Hook override** — The `onError` hook can override any strategy, and can hand the subtask to another agent with `{ strategy: 'reassign', reassignTo: 'agent-name' }`
+
+The planner and hooks can request up to three additional attempts per subtask, shared between retries and reassignments. These attempts have a separate limit from the three automatic retries. The hook's `retryCount` includes both kinds of attempts.
 
 ### Recursive Planning
 

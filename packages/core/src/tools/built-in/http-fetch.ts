@@ -1,57 +1,79 @@
 import { z } from 'zod';
 import { defineTool } from '../define-tool.js';
+import { assertPublicUrl } from './public-address.js';
 
-const BLOCKED_HOSTNAMES = new Set([
-  'localhost',
-  '127.0.0.1',
-  '[::1]',
-  '0.0.0.0',
-  'metadata.google.internal',
-]);
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-const PRIVATE_IP_PATTERNS = [
-  /^10\./, // 10.0.0.0/8
-  /^172\.(1[6-9]|2[0-9]|3[01])\./, // 172.16.0.0/12
-  /^192\.168\./, // 192.168.0.0/16
-  /^169\.254\./, // Link-local + AWS IMDS
-  /^0\./, // 0.0.0.0/8
-];
-
-function validateUrlSecurity(urlString: string): void {
-  const parsed = new URL(urlString);
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Blocked protocol: ${parsed.protocol} — only http: and https: are allowed`);
+// The system resolver does not take an AbortSignal. Stop waiting when the
+// request ends and discard a late result without starting the HTTP request.
+async function checkAddress(url: URL, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([assertPublicUrl(url), aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
+}
 
-  const hostname = parsed.hostname.toLowerCase();
+/**
+ * Follows redirects one at a time, because every hop has to pass the same
+ * address check as the first URL. Otherwise as fetch does it: the method becomes
+ * GET where the standard says so, and credentials stay with their origin.
+ */
+async function fetchPublicUrl(
+  urlString: string,
+  init: { method: string; headers?: Record<string, string>; body?: string; signal: AbortSignal },
+): Promise<Response> {
+  let { method, headers, body } = init;
+  let url = new URL(urlString);
 
-  if (BLOCKED_HOSTNAMES.has(hostname)) {
-    throw new Error(
-      `Blocked hostname: ${hostname} — requests to local/metadata addresses are not allowed`,
-    );
-  }
+  for (let redirects = 0; ; redirects++) {
+    await checkAddress(url, init.signal);
+    init.signal.throwIfAborted();
 
-  for (const pattern of PRIVATE_IP_PATTERNS) {
-    if (pattern.test(hostname)) {
-      throw new Error(
-        `Blocked private IP: ${hostname} — requests to private networks are not allowed`,
-      );
+    const response = await fetch(redirects === 0 ? urlString : url.href, {
+      method,
+      headers,
+      body,
+      signal: init.signal,
+      redirect: 'manual',
+    });
+
+    const location = response.headers.get('location');
+    if (!location || !REDIRECT_STATUSES.has(response.status)) return response;
+
+    await response.body?.cancel();
+    if (redirects === MAX_REDIRECTS) {
+      throw new Error(`Too many redirects (more than ${MAX_REDIRECTS})`);
     }
-  }
 
-  // IPv6 loopback/private
-  if (hostname.startsWith('[')) {
-    const ipv6 = hostname.slice(1, -1).toLowerCase();
-    if (
-      ipv6 === '::1' ||
-      ipv6.startsWith('fe80:') ||
-      ipv6.startsWith('fc') ||
-      ipv6.startsWith('fd')
-    ) {
-      throw new Error(`Blocked private IPv6 address: ${hostname}`);
+    const next = new URL(location, url);
+    const dropsBody = response.status === 303 || (response.status < 303 && method === 'POST');
+    if (dropsBody) {
+      method = 'GET';
+      body = undefined;
+      headers = withoutHeaders(headers, /^content-/i);
     }
+    if (next.origin !== url.origin) {
+      headers = withoutHeaders(headers, /^(authorization|cookie|proxy-authorization)$/i);
+    }
+    url = next;
   }
+}
+
+function withoutHeaders(
+  headers: Record<string, string> | undefined,
+  pattern: RegExp,
+): Record<string, string> | undefined {
+  return (
+    headers && Object.fromEntries(Object.entries(headers).filter(([name]) => !pattern.test(name)))
+  );
 }
 
 const HttpFetchParams = z.object({
@@ -68,18 +90,17 @@ export const httpFetchTool = defineTool({
   riskLevel: 'network',
   parameters: HttpFetchParams,
   execute: async (params, context) => {
-    validateUrlSecurity(params.url);
-
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), params.timeout);
+    const timeout = setTimeout(() => controller.abort(), params.timeout ?? 30000);
 
     // Link parent abort signal
     const onParentAbort = () => controller.abort();
     context.abortSignal.addEventListener('abort', onParentAbort, { once: true });
+    if (context.abortSignal.aborted) onParentAbort();
 
     try {
-      const response = await fetch(params.url, {
-        method: params.method,
+      const response = await fetchPublicUrl(params.url, {
+        method: params.method ?? 'GET',
         headers: params.headers,
         body: params.body,
         signal: controller.signal,
