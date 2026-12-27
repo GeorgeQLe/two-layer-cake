@@ -239,10 +239,11 @@ export class Orchestrator {
       maxQueueSize: options?.maxQueueSize,
     });
 
-    // Start run in background
-    this.run(objective).catch(() => {
-      // Error is emitted as event, consumed by iterable
-    });
+    // Start run in background. A failure arrives as a plan:failed event; closing
+    // the iterable afterwards makes sure that the consumer never waits forever.
+    void this.run(objective)
+      .catch(() => {})
+      .finally(() => iterable[Symbol.asyncIterator]().return?.());
 
     return iterable;
   }

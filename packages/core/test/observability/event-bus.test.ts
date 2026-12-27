@@ -113,6 +113,25 @@ describe('EventBus', () => {
       expect(data).toEqual([plan, result]);
     });
 
+    it('names the subtask and agent an event is about', () => {
+      const bus = new EventBus();
+      const structured = vi.fn();
+      bus.onStructured(structured);
+
+      bus.emit('subtask:started', { id: 's1' } as Subtask);
+      bus.emit('agent:started', 'researcher', 's1');
+      bus.emit('agent:progress', 'researcher', { percent: 50 });
+      bus.emit('plan:created', makePlan());
+
+      const subjects = structured.mock.calls.map(([e]) => [e.agentId, e.subtaskId]);
+      expect(subjects).toEqual([
+        [undefined, 's1'],
+        ['researcher', 's1'],
+        ['researcher', undefined],
+        [undefined, undefined],
+      ]);
+    });
+
     it('removes structured listener with offStructured()', () => {
       const bus = new EventBus();
       const handler = vi.fn();
@@ -139,7 +158,7 @@ describe('EventBus', () => {
       expect(value.type).toBe('plan:created');
     });
 
-    it('completes when plan:completed is emitted', async () => {
+    it('yields plan:completed and then completes', async () => {
       const bus = new EventBus();
       const iterable = bus.toAsyncIterable();
       const iterator = iterable[Symbol.asyncIterator]();
@@ -153,9 +172,33 @@ describe('EventBus', () => {
       const first = await iterator.next();
       expect(first.value.type).toBe('plan:created');
 
-      // After the completion event, iterator should be done
+      // The completion event carries the result, so it is delivered too
       const second = await iterator.next();
-      expect(second.done).toBe(true);
+      expect(second.done).toBe(false);
+      expect(second.value.type).toBe('plan:completed');
+
+      const third = await iterator.next();
+      expect(third.done).toBe(true);
+    });
+
+    it('delivers the final event to a consumer that is already waiting', async () => {
+      const bus = new EventBus();
+      const iterator = bus.toAsyncIterable()[Symbol.asyncIterator]();
+      const pending = iterator.next();
+      bus.emit('plan:cancelled', makePlan());
+
+      expect((await pending).value.type).toBe('plan:cancelled');
+      expect((await iterator.next()).done).toBe(true);
+    });
+
+    it('stops listening once the plan has ended', async () => {
+      const bus = new EventBus();
+      const iterator = bus.toAsyncIterable()[Symbol.asyncIterator]();
+      bus.emit('plan:cancelled', makePlan());
+      bus.emit('plan:created', makePlan());
+
+      expect((await iterator.next()).value.type).toBe('plan:cancelled');
+      expect((await iterator.next()).done).toBe(true);
     });
 
     it('completes on return()', async () => {
