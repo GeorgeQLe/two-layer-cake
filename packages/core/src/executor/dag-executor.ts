@@ -30,7 +30,7 @@ export interface DAGExecutorConfig {
   limits: LimitsConfig;
   permissions: PermissionsConfig;
   maxConcurrency: number;
-  createSubPlan?: (objective: string) => Promise<Plan>;
+  createSubPlan?: (objective: string, signal?: AbortSignal) => Promise<Plan>;
   replan?: (plan: Plan, results: Map<string, SubtaskResult<unknown>>, trigger: string) => Promise<Plan>;
   signal: AbortSignal;
 }

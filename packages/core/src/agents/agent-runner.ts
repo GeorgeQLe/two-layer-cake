@@ -22,7 +22,7 @@ export interface AgentRunnerConfig {
   budgetTracker: TokenBudgetTracker;
   permissions: PermissionsConfig;
   subtaskTimeout?: number;
-  createSubPlan?: (objective: string) => Promise<Plan>;
+  createSubPlan?: (objective: string, signal?: AbortSignal) => Promise<Plan>;
 }
 
 export class AgentRunner {
@@ -37,6 +37,8 @@ export class AgentRunner {
     const { eventBus, budgetTracker, config } = this;
 
     eventBus.emit('agent:started', agent.name, subtask.id);
+    // A synchronous listener may cancel before the parent signal is linked.
+    signal.throwIfAborted();
 
     // Set up timeout
     const timeoutMs = config.subtaskTimeout;
@@ -54,6 +56,7 @@ export class AgentRunner {
     try {
       // Initialize agent if needed
       await agent.onInit?.();
+      abortController.signal.throwIfAborted();
 
       const llm = agent.llm ?? config.defaultLLM;
       const allowedTools = agent.tools ?? config.toolRegistry.names();
@@ -79,7 +82,10 @@ export class AgentRunner {
         emitEvent: (type: string, data: unknown) => {
           eventBus.emit('agent:progress', agent.name, { type, data });
         },
-        createSubPlan: config.createSubPlan,
+        // The agent's own signal also ends its sub-plans when the subtask times out
+        createSubPlan:
+          config.createSubPlan &&
+          ((objective) => config.createSubPlan!(objective, abortController.signal)),
       };
 
       // Execute the agent

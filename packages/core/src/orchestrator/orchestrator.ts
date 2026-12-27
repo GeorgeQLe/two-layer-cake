@@ -101,30 +101,40 @@ export class Orchestrator {
     // Plan timeout
     const planTimeout = this.config.limits?.planTimeout;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     if (planTimeout) {
-      timeoutId = setTimeout(() => abortController.abort(), planTimeout);
+      timeoutId = setTimeout(() => {
+        if (abortController.signal.aborted) return;
+        timedOut = true;
+        abortController.abort();
+      }, planTimeout);
     }
 
+    let planId: string | undefined;
     try {
       // Step 1: Plan
       const plan = await this.planner.plan(objective);
+      planId = plan.id;
+      // Registered first, so that a plan:created listener can cancel the plan
+      this.abortControllers.set(plan.id, abortController);
       this.eventBus.setPlanId(plan.id);
       this.eventBus.emit('plan:created', plan);
-      this.abortControllers.set(plan.id, abortController);
 
       // Step 2: Validate DAG
       validateDAG(plan.subtasks);
 
       // Step 3: afterPlan hook
       const hookPlan = await this.hookRunner.run('afterPlan', plan);
-      const effectivePlan = hookPlan || plan;
+      // A hook can change the work, but the run owns the root identity and depth.
+      const effectivePlan: Plan = { ...(hookPlan || plan), id: planId, depth: 0 };
+      delete effectivePlan.parentPlanId;
 
       // Step 4: Re-validate DAG after hook modifications
       validateDAG(effectivePlan.subtasks);
 
       // Step 5: Save task
       await this.store.save({
-        id: effectivePlan.id,
+        id: planId,
         objective,
         plan: effectivePlan,
         status: 'EXECUTING',
@@ -132,43 +142,20 @@ export class Orchestrator {
         updatedAt: new Date(),
       });
 
-      // Step 6: Create sub-plan factory for recursive planning
-      const maxDepth = this.config.maxPlanDepth ?? 2;
-      const createSubPlan = async (subObjective: string): Promise<Plan> => {
-        if (effectivePlan.depth >= maxDepth) {
-          throw new Error(`Max plan depth (${maxDepth}) exceeded`);
-        }
-        const _childBudget = budgetTracker.fork();
-        const subPlan = await this.planner.plan(
-          subObjective,
-          effectivePlan.id,
-          effectivePlan.depth + 1,
-        );
-        validateDAG(subPlan.subtasks);
-        return subPlan;
-      };
-
-      // Step 7: Execute
-      const executor = new DAGExecutor({
-        plan: effectivePlan,
-        agentRegistry: this.agentRegistry,
-        toolRegistry: this.toolRegistry,
-        hookRunner: this.hookRunner,
-        errorHandler: this.errorHandler,
-        eventBus: this.eventBus,
+      // Step 6: Execute
+      const results = await this.executePlan(
+        effectivePlan,
+        objective,
         budgetTracker,
-        defaultLLM: this.config.planner.llm,
-        limits: this.config.limits ?? {},
-        permissions: this.config.permissions ?? {},
-        maxConcurrency: this.config.maxConcurrency ?? 5,
-        createSubPlan,
-        replan: async (p, r, trigger) => this.planner.replan(p, r, trigger, objective),
-        signal: abortController.signal,
-      });
+        abortController.signal,
+      );
 
-      const results = await executor.execute();
+      // A cancel or timeout that arrives from here on no longer affects the run
+      const aborted = abortController.signal.aborted;
+      if (timeoutId) clearTimeout(timeoutId);
+      this.abortControllers.delete(planId);
 
-      // Step 8: Aggregate results
+      // Step 7: Aggregate results
       const onPlanCompleteResult = await this.hookRunner.run(
         'onPlanComplete',
         effectivePlan,
@@ -192,13 +179,24 @@ export class Orchestrator {
         };
       }
 
-      // Step 9: Emit completion
-      const hasFailed = effectivePlan.subtasks.some((s) => s.status === 'FAILED');
-      if (hasFailed) {
-        const failedSubtasks = effectivePlan.subtasks.filter((s) => s.status === 'FAILED');
+      // Step 8: Record and report the outcome
+      const failedCount = effectivePlan.subtasks.filter((s) => s.status === 'FAILED').length;
+      const status =
+        aborted && !timedOut ? 'CANCELLED' : timedOut || failedCount > 0 ? 'FAILED' : 'COMPLETED';
+
+      if (status === 'CANCELLED') {
+        this.eventBus.emit('plan:cancelled', effectivePlan);
+      } else if (timedOut) {
+        this.eventBus.emit('plan:failed', effectivePlan, {
+          code: 'PLAN_TIMEOUT',
+          message: `Plan timed out after ${planTimeout}ms`,
+          retryable: true,
+          source: 'system',
+        });
+      } else if (status === 'FAILED') {
         this.eventBus.emit('plan:failed', effectivePlan, {
           code: 'PLAN_PARTIAL_FAILURE',
-          message: `${failedSubtasks.length} subtask(s) failed`,
+          message: `${failedCount} subtask(s) failed`,
           retryable: false,
           source: 'system',
         });
@@ -207,10 +205,7 @@ export class Orchestrator {
       }
 
       // Update store
-      await this.store.update(effectivePlan.id, {
-        status: hasFailed ? 'FAILED' : 'COMPLETED',
-        plan: effectivePlan,
-      });
+      await this.store.update(effectivePlan.id, { status, plan: effectivePlan });
 
       return aggregatedResult;
     } catch (error) {
@@ -231,7 +226,62 @@ export class Orchestrator {
       throw error;
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+      if (planId) this.abortControllers.delete(planId);
     }
+  }
+
+  private executePlan(
+    plan: Plan,
+    objective: string,
+    budgetTracker: TokenBudgetTracker,
+    signal: AbortSignal,
+  ): Promise<AggregatedResult['results']> {
+    const parent = { id: plan.id, depth: plan.depth };
+    return new DAGExecutor({
+      plan,
+      agentRegistry: this.agentRegistry,
+      toolRegistry: this.toolRegistry,
+      hookRunner: this.hookRunner,
+      errorHandler: this.errorHandler,
+      eventBus: this.eventBus,
+      budgetTracker,
+      defaultLLM: this.config.planner.llm,
+      limits: this.config.limits ?? {},
+      permissions: this.config.permissions ?? {},
+      maxConcurrency: this.config.maxConcurrency ?? 5,
+      createSubPlan: (subObjective, agentSignal) =>
+        this.runSubPlan(parent, subObjective, budgetTracker, agentSignal ?? signal),
+      replan: async (p, r, trigger) => this.planner.replan(p, r, trigger, objective),
+      signal,
+    }).execute();
+  }
+
+  /** Plans and executes a nested objective; each subtask of the returned plan has its result. */
+  private async runSubPlan(
+    parent: Pick<Plan, 'id' | 'depth'>,
+    objective: string,
+    budgetTracker: TokenBudgetTracker,
+    signal: AbortSignal,
+  ): Promise<Plan> {
+    const maxDepth = this.config.maxPlanDepth ?? 2;
+    if (parent.depth >= maxDepth) {
+      throw new Error(`Max plan depth (${maxDepth}) exceeded`);
+    }
+
+    signal.throwIfAborted();
+    const depth = parent.depth + 1;
+    const planned = await this.planner.plan(objective, parent.id, depth);
+    signal.throwIfAborted();
+    validateDAG(planned.subtasks);
+    const replacement = await this.hookRunner.run('afterPlan', planned);
+    signal.throwIfAborted();
+    // The hook can replace the work, but the execution tree determines its depth.
+    const subPlan = { ...(replacement || planned), parentPlanId: parent.id, depth };
+    validateDAG(subPlan.subtasks);
+
+    // The sub-plan uses the parent's own tracker, so both draw on one budget
+    await this.executePlan(subPlan, objective, budgetTracker, signal);
+    return subPlan;
   }
 
   stream(objective: string, options?: { maxQueueSize?: number }): AsyncIterable<StructuredEvent> {
