@@ -13,7 +13,7 @@ export interface ErrorHandlerConfig {
 }
 
 const LLMErrorStrategySchema = z.object({
-  strategy: z.enum(['retry', 'reassign', 'skip', 'fail']),
+  strategy: z.enum(['retry', 'skip', 'fail']),
   reason: z.string().optional(),
 });
 
@@ -89,7 +89,6 @@ export class ErrorHandler {
 
 Respond with one of these strategies:
 - "retry": Retry the failed operation
-- "reassign": Assign the subtask to a different agent
 - "skip": Skip the failed subtask and continue
 - "fail": Abort the entire plan
 

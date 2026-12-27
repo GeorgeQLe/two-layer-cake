@@ -107,7 +107,7 @@ describe('ErrorHandler', () => {
     expect(llm.calls).toHaveLength(1);
   });
 
-  it('escalates non-retryable errors to LLM', async () => {
+  it('rejects planner reassignment without an agent target', async () => {
     const hookRunner = new HookRunner({});
     const llm = new MockLLMAdapter();
     llm.completeHandler = () => ({
@@ -124,7 +124,9 @@ describe('ErrorHandler', () => {
       0,
     );
 
-    expect(result.strategy).toBe('reassign');
+    expect(result.strategy).toBe('fail');
+    expect(result.reason).toContain('Unrecoverable');
+    expect(JSON.stringify(llm.calls[0])).not.toContain('reassign');
     expect(llm.calls).toHaveLength(1);
   });
 
