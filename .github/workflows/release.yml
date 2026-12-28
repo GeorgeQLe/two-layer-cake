@@ -37,7 +37,7 @@ jobs:
           HUSKY: '0'
 
       - name: Create Release Pull Request or Publish
-        uses: changesets/action@v1
+        uses: changesets/action@v2
         with:
           publish: pnpm build && node scripts/validate-dist.mjs && pnpm -r publish --access public
           version: pnpm changeset version
