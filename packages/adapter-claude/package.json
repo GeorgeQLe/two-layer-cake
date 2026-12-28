@@ -59,7 +59,7 @@
     "tsup": "^8.3.0",
     "two-layer-cake": "workspace:*",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0",
+    "vitest": "^5.1.2",
     "zod": "^3.23.0"
   }
 }
