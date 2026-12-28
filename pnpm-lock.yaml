@@ -46,7 +46,7 @@ importers:
     dependencies:
       '@anthropic-ai/sdk':
         specifier: ^0.98.1
-        version: 0.98.1(zod@3.25.76)
+        version: 0.98.1(zod@4.6.7)
     devDependencies:
       tsup:
         specifier: ^8.3.0
@@ -61,14 +61,14 @@ importers:
         specifier: ^3.0.0
         version: 3.2.4(@types/node@22.20.8)(tsx@4.23.16)(yaml@2.8.2)
       zod:
-        specifier: ^3.23.0
-        version: 3.25.76
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/adapter-openai:
     dependencies:
       openai:
         specifier: ^6.39.0
-        version: 6.39.0(zod@3.25.76)
+        version: 6.39.0(zod@4.6.7)
     devDependencies:
       tsup:
         specifier: ^8.3.0
@@ -83,8 +83,8 @@ importers:
         specifier: ^3.0.0
         version: 3.2.4(@types/node@22.20.8)(tsx@4.23.16)(yaml@2.8.2)
       zod:
-        specifier: ^3.23.0
-        version: 3.25.76
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/core:
     dependencies:
@@ -98,8 +98,8 @@ importers:
         specifier: workspace:*
         version: link:../adapter-openai
       zod:
-        specifier: ^3.23.0
-        version: 3.25.76
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: ^22.12.0
@@ -2032,8 +2032,8 @@ packages:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
 
-  zod@3.25.76:
-    resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
 snapshots:
 
@@ -2042,12 +2042,12 @@ snapshots:
       '@jridgewell/gen-mapping': 0.3.13
       '@jridgewell/trace-mapping': 0.3.31
 
-  '@anthropic-ai/sdk@0.98.1(zod@3.25.76)':
+  '@anthropic-ai/sdk@0.98.1(zod@4.6.7)':
     dependencies:
       json-schema-to-ts: 3.1.1
       standardwebhooks: 1.4.2
     optionalDependencies:
-      zod: 3.25.76
+      zod: 4.6.7
 
   '@babel/helper-string-parser@7.27.1': {}
 
@@ -3392,9 +3392,9 @@ snapshots:
     dependencies:
       mimic-function: 5.0.1
 
-  openai@6.39.0(zod@3.25.76):
+  openai@6.39.0(zod@4.6.7):
     optionalDependencies:
-      zod: 3.25.76
+      zod: 4.6.7
 
   optionator@0.9.4:
     dependencies:
@@ -3957,4 +3957,4 @@ snapshots:
 
   yocto-queue@0.1.0: {}
 
-  zod@3.25.76: {}
+  zod@4.6.7: {}
